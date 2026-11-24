@@ -1,0 +1,185 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-size: 16px;
+    color-scheme: light;
+  }
+
+  body {
+    background-color: #FCFDFF;
+    @apply text-slate-700 antialiased leading-relaxed;
+    font-family: "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
+    font-feature-settings: "palt" 1;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native modal dialogs (ConfirmDialog): keep scroll gestures from chaining to the page behind */
+dialog.app-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.app-dialog::backdrop {
+  background-color: rgb(15 23 42 / 0.12);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Top-right Toast / Snackbar smooth top-to-bottom entry animation (compositor-only opacity + translate) */
+.toast-slide-down {
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    translate 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@starting-style {
+  .toast-slide-down {
+    opacity: 0;
+    translate: 0 -18px;
+  }
+}
+
+@keyframes toast-slide-down-fallback {
+  from {
+    opacity: 0;
+    translate: 0 -18px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@supports not (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    .toast-slide-down {
+      animation: toast-slide-down-fallback 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-slide-down {
+    translate: none;
+    transition-duration: 0.12s;
+  }
+
+  @starting-style {
+    .toast-slide-down {
+      translate: none;
+    }
+  }
+}
+
+/* Sticky freeze-pane column right shadow */
+.sticky-col-shadow {
+  box-shadow: 3px 0 8px -3px rgba(15, 23, 42, 0.04);
+}
+
+/* Sticky header bottom shadow */
+.sticky-header-shadow {
+  box-shadow: 0 2px 5px -2px rgba(15, 23, 42, 0.03);
+}
+
+/* Always-visible, modern aesthetic scrollbar for the schedule grid */
+.schedule-scroll-container {
+  scrollbar-width: auto;
+  scrollbar-color: #dbe3ee #fcfdff;
+}
+
+.schedule-scroll-container::-webkit-scrollbar {
+  width: 10px;
+  height: 12px;
+  display: block;
+}
+
+.schedule-scroll-container::-webkit-scrollbar-track {
+  background: #fcfdff;
+  border-radius: 9999px;
+}
+
+.schedule-scroll-container::-webkit-scrollbar-thumb {
+  background-color: #dbe3ee;
+  border-radius: 9999px;
+  border: 2px solid #fcfdff;
+}
+
+.schedule-scroll-container::-webkit-scrollbar-thumb:hover {
+  background-color: #cbd5e1;
+}
+
+.schedule-scroll-container::-webkit-scrollbar-corner {
+  background: #fcfdff;
+}
+
+/* A4 Landscape Print & PDF Export Styles (Bright, Airy, Eye-Friendly Palette) */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 7mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #334155 !important;
+    font-size: 8.5pt !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-container {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .print-table {
+    width: 100% !important;
+    table-layout: fixed !important;
+    border-collapse: collapse !important;
+    font-size: 8pt !important;
+  }
+
+  .print-table thead {
+    display: table-header-group !important;
+  }
+
+  .print-table th,
+  .print-table td {
+    border: 0.75pt solid #dbe3ee !important;
+    padding: 5px 6px !important;
+    position: static !important;
+    word-break: break-word !important;
+  }
+
+  .print-table thead th {
+    border-bottom: 1pt solid #cbd5e1 !important;
+  }
+
+  .print-table tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+}

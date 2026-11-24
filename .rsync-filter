@@ -1,0 +1,27 @@
+# Quy tắc bảo vệ khi chạy `rsync -F` lên Server:
+# 'P' (Protect): Bảo vệ dữ liệu đang chạy trên Server (không cho phép ghi đè hoặc xóa kể cả khi dùng --delete)
+P /data/***
+P /.env
+
+# '-' (Exclude): Không bao giờ truyền từ máy Local lên Server
+- /data/***
+- *.db
+- *.db-journal
+- *.db-wal
+- *.db-shm
+- *.sqlite
+- *.sqlite3
++ /.env.example
+- /.env
+- /.env.*
+- /local_tools/
+- /_local_workspace/
+- /node_modules/
+- /.next/
+- /out/
+- /.git/
+- /.agents/
+- /AGENTS.md
+- /GEMINI.md
+- .DS_Store
+- *.log

@@ -1,0 +1,219 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  loginId            String    @unique
+  passwordHash       String
+  initialPassword    String?
+  name               String
+  role               String    @default("VIEWER") // SUPER_ADMIN | SCHEDULER | VIEWER
+  canEditSchedule    Boolean   @default(false)
+  mustChangePassword Boolean   @default(true)
+  isActive           Boolean   @default(true)
+  employeeId         String?   @unique
+  employee           Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+model Employee {
+  id           String            @id @default(cuid())
+  employeeCode String            @unique
+  fullName     String
+  furigana     String            @default("") // フリガナ
+  gender       String            @default("") // 性別
+  birthDate    String            @default("") // 生年月日 (YYYY-MM-DD)
+  postalCode   String            @default("") // 郵便番号
+  address      String            @default("") // 住所
+  phone        String            @default("") // 電話番号
+  mobilePhone  String            @default("") // 携帯番号
+  category     String            @default("TOKUTEI") // TOKUTEI (特定技能) | TRAINEE (技能実習生)
+  managerName  String            @default("")
+  status       String            @default("ACTIVE") // ACTIVE | ON_LEAVE | RESIGNED
+  hireDate     String            @default("") // 入社年月日 (YYYY-MM-DD)
+  displayOrder Int               @default(0)
+  notes        String            @default("")
+  user         User?
+  leaves       EmployeeLeave[]
+  assignments  ShiftAssignment[]
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+}
+
+model EmployeeLeave {
+  id         String   @id @default(cuid())
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  startDate  String   // YYYY-MM-DD
+  endDate    String   // YYYY-MM-DD
+  reason     String   @default("")
+  createdBy  String   @default("")
+  createdAt  DateTime @default(now())
+
+  @@index([employeeId, startDate, endDate])
+}
+
+model Genba {
+  id           String       @id @default(cuid())
+  genbaCode    String       @default("") // 現場ID (例: GB00001)
+  name         String       @unique
+  address      String       @default("")
+  tel          String       @default("") // 電話番号
+  managerNote  String       @default("")
+  isActive     Boolean      @default(true)
+  displayOrder Int          @default(0)
+  shifts       GenbaShift[]
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+}
+
+model GenbaShift {
+  id                 String            @id @default(cuid())
+  genbaId            String
+  genba              Genba             @relation(fields: [genbaId], references: [id], onDelete: Cascade)
+  codeName           String            @unique
+  startTime          String?           // HH:mm (optional)
+  endTime            String?           // HH:mm (optional)
+  breakHours         Float             @default(0)
+  paidHours          Float             // Required (実働時間)
+  activeDays         String            @default("1,2,3,4,5,6,7") // 1=月..7=日
+  defaultHeadcount   Int               @default(1)
+  dailyHeadcountJson String            @default("{}") // JSON {"1":6,...,"7":5,"memo":"..."}
+  isActive           Boolean           @default(true)
+  displayOrder       Int               @default(0)
+  assignments        ShiftAssignment[]
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@index([genbaId])
+}
+
+model WeeklySchedule {
+  id                    String              @id @default(cuid())
+  weekStartDate         String              @unique // YYYY-MM-DD (Monday)
+  weekEndDate           String              // YYYY-MM-DD (Sunday)
+  status                String              @default("DRAFT") // DRAFT (下書き) | PUBLISHED (公開) | ADJUSTING (調整中)
+  copySummaryNote       String              @default("")
+  publishedSnapshotJson String              @default("") // Snapshot of assignments & changeLogs for viewers while status === ADJUSTING
+  publishedAt           DateTime?
+  createdByName         String              @default("")
+  // Concurrency control: server-issued revision, incremented on every schedule write
+  revision              Int                 @default(0)
+  // Revision at the moment the current 調整中 session started (used to summarize edits on publish)
+  adjustingBaseRevision Int                 @default(0)
+  adjustingStartedAt    DateTime?
+  // Who last changed the status (e.g. who confirmed 公開) — shown to other editors
+  statusChangedByName   String              @default("")
+  // Soft delete (週削除): hidden from all screens, restorable by managers
+  deletedAt             DateTime?
+  deletedByName         String              @default("")
+  assignments           ShiftAssignment[]
+  changeLogs            ScheduleChangeLog[]
+  edits                 ScheduleEdit[]
+  editorSessions        ScheduleEditorSession[]
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+}
+
+// Participants of the shared 調整中 session (persisted: survives tab close / PC shutdown)
+model ScheduleEditorSession {
+  id             String         @id @default(cuid())
+  scheduleId     String
+  schedule       WeeklySchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  userId         String
+  userName       String         @default("")
+  joinedAt       DateTime       @default(now())
+  // Last edit operation by this participant (used for ⚠ 放置 marking and auto-removal)
+  lastActivityAt DateTime       @default(now())
+
+  @@unique([scheduleId, userId])
+  @@index([scheduleId])
+}
+
+model ShiftAssignment {
+  id                       String         @id @default(cuid())
+  scheduleId               String
+  schedule                 WeeklySchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  employeeId               String
+  employee                 Employee       @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  workDate                 String         // YYYY-MM-DD
+  dayOfWeek                Int            // 1 (月) .. 7 (日)
+  slotIndex                Int            // 1, 2, 3, ... N (unlimited)
+  genbaShiftId             String
+  genbaShift               GenbaShift     @relation(fields: [genbaShiftId], references: [id], onDelete: Cascade)
+  paidHours                Float
+  replacedFromEmployeeId   String?
+  replacedFromEmployeeName String?
+  updatedByUserName        String?
+  updatedByUserId          String?
+  // Schedule revision at which this row's content (shift / employee) was last changed (slot re-index does not bump it)
+  lastRevision             Int            @default(0)
+  note                     String         @default("")
+  createdAt                DateTime       @default(now())
+  updatedAt                DateTime       @updatedAt
+
+  @@unique([scheduleId, employeeId, dayOfWeek, slotIndex])
+  @@unique([scheduleId, employeeId, dayOfWeek, genbaShiftId])
+  @@index([employeeId, workDate])
+  @@index([genbaShiftId])
+}
+
+model ScheduleChangeLog {
+  id               String         @id @default(cuid())
+  scheduleId       String
+  schedule         WeeklySchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  dayOfWeek        Int
+  workDate         String         @default("")
+  actionType       String         // REASSIGN | ABSENT | ADD_SHIFT | UPDATE_SHIFT | REMOVE_SHIFT
+  fromEmployeeId   String?
+  fromEmployeeName String         @default("")
+  toEmployeeId     String?
+  toEmployeeName   String         @default("")
+  genbaShiftName   String         @default("")
+  paidHours        Float          @default(0)
+  changedByName    String         @default("")
+  changedByUserId  String?
+  reason           String         @default("")
+  createdAt        DateTime       @default(now())
+
+  @@index([scheduleId, createdAt])
+}
+
+// Lightweight edit journal for concurrency control (conflict detection, auto-sync toasts, publish summary)
+model ScheduleEdit {
+  id           String         @id @default(cuid())
+  scheduleId   String
+  schedule     WeeklySchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  revision     Int
+  userId       String
+  userName     String         @default("")
+  employeeId   String
+  employeeName String         @default("")
+  dayOfWeek    Int
+  genbaShiftId String?
+  summary      String         @default("")
+  createdAt    DateTime       @default(now())
+
+  @@index([scheduleId, revision])
+}
+
+model SystemConfig {
+  key       String   @id
+  valueJson String
+  updatedAt DateTime @updatedAt
+}
+
+// Japanese statutory public holidays (国民の祝日・振替休日・国民の休日) auto-synced & cached in SQLite
+model JapaneseHoliday {
+  date      String   @id // YYYY-MM-DD
+  name      String   // Official Japanese holiday name (e.g. "勤労感謝の日", "振替休日")
+  source    String   @default("AUTO") // CABINET_OFFICE | HOLIDAYS_JP | STATUTORY_LAW
+  updatedAt DateTime @updatedAt
+}

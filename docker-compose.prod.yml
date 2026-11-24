@@ -1,0 +1,45 @@
+# =============================================================================
+# Shift Management System (Project 3) — Docker Compose Production Override
+# Domain: shift.shinsei-maintenance.co.jp
+# Usage on ConoHa VPS (/var/www/shinsei/apps/shift-system):
+#   docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# =============================================================================
+
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  web:
+    container_name: shift_web_prod
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: prod
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: "file:/app/data/shift-manager.db"
+    volumes: !reset
+      - shift_sqlite_data_prod:/app/data
+    ports: !reset []
+    networks:
+      - shift_network
+      - shinsei_edge_net
+    mem_limit: 512m
+    logging: *default-logging
+    restart: unless-stopped
+
+volumes:
+  shift_sqlite_data_prod:
+    driver: local
+
+networks:
+  shift_network:
+    driver: bridge
+  shinsei_edge_net:
+    external: true

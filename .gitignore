@@ -1,0 +1,38 @@
+# Dependencies & Build Outputs
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+
+# Environment Variables (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# SQLite Database Files — Chặn mọi file DB ở tất cả thư mục để KHÔNG BAO GIỜ đẩy DB Local lên Git/Server
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/*
+!data/.gitkeep
+
+# Local-Only Development References, Scripts & Temporary Workspace (Excluded from GitHub & Server)
+local_tools/
+_local_workspace/
+
+# AI Coding Workspace Rules & Skills (Local IDE only)
+.agents/
+AGENTS.md
+GEMINI.md
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*

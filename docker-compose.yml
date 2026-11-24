@@ -1,0 +1,28 @@
+# =============================================================================
+# Shift Management System — Docker Compose (Local Docker Verification)
+# Production Override:
+#   docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# =============================================================================
+
+services:
+  web:
+    container_name: shift_web_local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: prod
+    ports:
+      - "${APP_PORT:-3005}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: "file:/app/data/shift-manager.db"
+      JWT_SECRET: "${JWT_SECRET:-kaisha-trainee-shift-manager-local-docker-secret}"
+    volumes:
+      - shift_sqlite_data_local:/app/data
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  shift_sqlite_data_local:
+    driver: local
