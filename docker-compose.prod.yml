@@ -24,7 +24,7 @@ services:
       NODE_ENV: production
       PORT: "3000"
       DATABASE_URL: "file:/app/data/shift-manager.db"
-    volumes: !reset
+    volumes: !override
       - shift_sqlite_data_prod:/app/data
     ports: !reset []
     networks:
