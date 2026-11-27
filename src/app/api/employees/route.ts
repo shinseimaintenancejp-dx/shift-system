@@ -29,6 +29,12 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: '認証が必要です。' }, { status: 401 });
   }
+  if (!isManagementUser(user)) {
+    return NextResponse.json(
+      { error: 'スタッフ一覧の閲覧は管理者のみ実行可能です。' },
+      { status: 403 }
+    );
+  }
 
   const [employees, managerUsers] = await Promise.all([
     prisma.employee.findMany({
@@ -90,6 +96,7 @@ export async function POST(req: Request) {
       phone?: string;
       mobilePhone?: string;
       category?: string;
+      managerUserId?: string | null;
       managerName?: string;
       status?: string;
       hireDate?: string;
@@ -218,14 +225,16 @@ export async function POST(req: Request) {
       let nextOrder = (maxOrderAgg._max.displayOrder || 0) + 1;
 
       const managerUsers = await getActiveManagerUsers();
-      const resolveCsvManagerName = (rawMgr: string): string | null => {
-        if (!rawMgr) return '';
+      const resolveCsvManager = (
+        rawMgr: string
+      ): { id: string | null; name: string } | null => {
+        if (!rawMgr) return { id: null, name: '' };
         const matched = managerUsers.find(
           (u) =>
             u.name === rawMgr ||
             u.loginId.toLowerCase() === rawMgr.toLowerCase()
         );
-        return matched ? matched.name : null;
+        return matched ? { id: matched.id, name: matched.name } : null;
       };
 
       // Pre-validate all non-empty CSV rows so no invalid employee codes or managers partially commit
@@ -252,7 +261,7 @@ export async function POST(req: Request) {
             { status: 400 }
           );
         }
-        if (resolveCsvManagerName(rawManager) === null) {
+        if (resolveCsvManager(rawManager) === null) {
           return NextResponse.json(
             {
               error: `CSV ${i + 1}行目のマネージャー「${rawManager}」は「マネージャー」権限のアカウントに存在しません。空欄にするか、登録済みのマネージャー名（またはID）を指定してください。`,
@@ -282,10 +291,14 @@ export async function POST(req: Request) {
           colMobilePhone >= 0 ? (row[colMobilePhone] || '').trim() : undefined;
         const rawCategory =
           colCategory >= 0 ? (row[colCategory] || '').trim() : '';
-        const managerName =
+        const resolvedMgr =
           colManager >= 0
-            ? (resolveCsvManagerName((row[colManager] || '').trim()) ?? '')
+            ? resolveCsvManager((row[colManager] || '').trim())
             : undefined;
+        const managerName =
+          resolvedMgr !== undefined ? (resolvedMgr?.name ?? '') : undefined;
+        const managerUserId =
+          resolvedMgr !== undefined ? (resolvedMgr?.id ?? null) : undefined;
         const rawStatus =
           colStatus >= 0 ? (row[colStatus] || '').trim() : '';
         const hireDate =
@@ -334,6 +347,7 @@ export async function POST(req: Request) {
               ...(phone !== undefined ? { phone } : {}),
               ...(mobilePhone !== undefined ? { mobilePhone } : {}),
               ...(managerName !== undefined ? { managerName } : {}),
+              ...(managerUserId !== undefined ? { managerUserId } : {}),
               ...(hireDate !== undefined ? { hireDate } : {}),
               ...(notes !== undefined ? { notes } : {}),
             },
@@ -364,6 +378,7 @@ export async function POST(req: Request) {
                 phone: phone ?? '',
                 mobilePhone: mobilePhone ?? '',
                 category,
+                managerUserId: managerUserId ?? null,
                 managerName: managerName ?? '',
                 status,
                 hireDate: hireDate ?? '',
@@ -420,7 +435,8 @@ export async function POST(req: Request) {
     const mobilePhone = (body.mobilePhone || '').trim();
     const category =
       body.category === 'TRAINEE' ? 'TRAINEE' : 'TOKUTEI';
-    const managerName = (body.managerName || '').trim();
+    const rawManagerUserId = (body.managerUserId || '').trim();
+    const rawManagerName = (body.managerName || '').trim();
     const status = body.status || 'ACTIVE';
     const hireDate = (body.hireDate || '').trim();
     const notes = (body.notes || '').trim();
@@ -443,10 +459,14 @@ export async function POST(req: Request) {
       );
     }
 
-    if (managerName) {
+    let resolvedManagerUserId: string | null = null;
+    let resolvedManagerName = '';
+    if (rawManagerUserId || rawManagerName) {
       const managerUsers = await getActiveManagerUsers();
-      const validNames = new Set(managerUsers.map((u) => u.name));
-      if (!validNames.has(managerName)) {
+      const matched = rawManagerUserId
+        ? managerUsers.find((u) => u.id === rawManagerUserId)
+        : managerUsers.find((u) => u.name === rawManagerName);
+      if (!matched) {
         return NextResponse.json(
           {
             error:
@@ -455,6 +475,8 @@ export async function POST(req: Request) {
           { status: 400 }
         );
       }
+      resolvedManagerUserId = matched.id;
+      resolvedManagerName = matched.name;
     }
 
     const exists = await prisma.employee.findUnique({
@@ -497,7 +519,8 @@ export async function POST(req: Request) {
           phone,
           mobilePhone,
           category,
-          managerName,
+          managerUserId: resolvedManagerUserId,
+          managerName: resolvedManagerName,
           status,
           hireDate,
           displayOrder,
@@ -575,6 +598,7 @@ export async function PATCH(req: Request) {
       phone?: string;
       mobilePhone?: string;
       category?: string;
+      managerUserId?: string | null;
       managerName?: string;
       status?: string;
       hireDate?: string;
@@ -590,18 +614,31 @@ export async function PATCH(req: Request) {
       );
     }
 
-    if (typeof body.managerName === 'string' && body.managerName.trim() !== '') {
-      const trimmedMgr = body.managerName.trim();
-      const managerUsers = await getActiveManagerUsers();
-      const validNames = new Set(managerUsers.map((u) => u.name));
-      if (!validNames.has(trimmedMgr)) {
-        return NextResponse.json(
-          {
-            error:
-              'マネージャーは「マネージャー」権限を持つユーザーから選択してください。',
-          },
-          { status: 400 }
-        );
+    let patchManagerUserId: string | null | undefined = undefined;
+    let patchManagerName: string | undefined = undefined;
+
+    if (body.managerUserId !== undefined || body.managerName !== undefined) {
+      const rawId = (body.managerUserId || '').trim();
+      const rawName = (body.managerName || '').trim();
+      if (!rawId && !rawName) {
+        patchManagerUserId = null;
+        patchManagerName = '';
+      } else {
+        const managerUsers = await getActiveManagerUsers();
+        const matched = rawId
+          ? managerUsers.find((u) => u.id === rawId)
+          : managerUsers.find((u) => u.name === rawName);
+        if (!matched) {
+          return NextResponse.json(
+            {
+              error:
+                'マネージャーは「マネージャー」権限を持つユーザーから選択してください。',
+            },
+            { status: 400 }
+          );
+        }
+        patchManagerUserId = matched.id;
+        patchManagerName = matched.name;
       }
     }
 
@@ -620,7 +657,12 @@ export async function PATCH(req: Request) {
           body.category === 'TOKUTEI' || body.category === 'TRAINEE'
             ? body.category
             : undefined,
-        managerName: body.managerName?.trim(),
+        ...(patchManagerUserId !== undefined
+          ? { managerUserId: patchManagerUserId }
+          : {}),
+        ...(patchManagerName !== undefined
+          ? { managerName: patchManagerName }
+          : {}),
         status: body.status,
         hireDate: body.hireDate?.trim(),
         notes: body.notes?.trim(),

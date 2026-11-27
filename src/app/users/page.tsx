@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { ToastSnackbar } from '@/components/ToastSnackbar';
 import { SessionUser, UserRole } from '@/lib/auth';
 
@@ -112,7 +113,11 @@ export default function UsersPage() {
         fetch('/api/users'),
       ]);
       const meData = await meRes.json();
-      if (meData.user) setCurrentUser(meData.user);
+      if (!meRes.ok || !meData.user) {
+        window.location.replace('/login');
+        return;
+      }
+      setCurrentUser(meData.user);
 
       if (uRes.ok) {
         const uData = await uRes.json();
@@ -329,6 +334,7 @@ export default function UsersPage() {
       <AppHeader user={currentUser} />
 
       <main className="mx-auto max-w-[1680px] px-5 py-6">
+        <MobileAdminNotice />
         <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="flex items-center gap-2.5 text-xl font-bold text-slate-700">

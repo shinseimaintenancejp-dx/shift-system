@@ -13,8 +13,10 @@ import {
   Copy,
   Check,
   KeyRound,
+  X,
 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
+import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { ToastSnackbar } from '@/components/ToastSnackbar';
 import { SessionUser } from '@/lib/auth';
 import {
@@ -43,6 +45,7 @@ interface EmployeeRecord {
   phone: string;
   mobilePhone: string;
   category: 'TOKUTEI' | 'TRAINEE';
+  managerUserId?: string | null;
   managerName: string;
   status: 'ACTIVE' | 'ON_LEAVE' | 'RESIGNED';
   hireDate: string;
@@ -90,6 +93,7 @@ export default function EmployeesPage() {
   const [phone, setPhone] = useState('');
   const [mobilePhone, setMobilePhone] = useState('');
   const [category, setCategory] = useState<'TOKUTEI' | 'TRAINEE'>('TOKUTEI');
+  const [managerUserId, setManagerUserId] = useState('');
   const [managerName, setManagerName] = useState('');
   const [status, setStatus] = useState<'ACTIVE' | 'ON_LEAVE' | 'RESIGNED'>(
     'ACTIVE'
@@ -134,7 +138,11 @@ export default function EmployeesPage() {
         fetch('/api/employees'),
       ]);
       const meData = await meRes.json();
-      if (meData.user) setCurrentUser(meData.user);
+      if (!meRes.ok || !meData.user) {
+        window.location.replace('/login');
+        return;
+      }
+      setCurrentUser(meData.user);
 
       if (empRes.ok) {
         const empData = await empRes.json();
@@ -162,6 +170,7 @@ export default function EmployeesPage() {
     setPhone('');
     setMobilePhone('');
     setCategory('TOKUTEI');
+    setManagerUserId('');
     setManagerName('');
     setStatus('ACTIVE');
     setHireDate('');
@@ -185,10 +194,13 @@ export default function EmployeesPage() {
     setPhone(emp.phone || '');
     setMobilePhone(emp.mobilePhone || '');
     setCategory(emp.category);
-    const hasMatchingManager = managerUsers.some(
-      (u) => u.name === emp.managerName
-    );
-    setManagerName(hasMatchingManager ? emp.managerName : '');
+    const matchedManager =
+      (emp.managerUserId
+        ? managerUsers.find((u) => u.id === emp.managerUserId)
+        : undefined) ||
+      managerUsers.find((u) => u.name === emp.managerName);
+    setManagerUserId(matchedManager ? matchedManager.id : '');
+    setManagerName(matchedManager ? matchedManager.name : '');
     setStatus(emp.status);
     setHireDate(emp.hireDate || '');
     setNotes(emp.notes || '');
@@ -235,6 +247,7 @@ export default function EmployeesPage() {
           phone,
           mobilePhone,
           category,
+          managerUserId: managerUserId || null,
           managerName,
           status,
           hireDate,
@@ -278,6 +291,7 @@ export default function EmployeesPage() {
           phone,
           mobilePhone,
           category,
+          managerUserId: managerUserId || null,
           managerName,
           status,
           hireDate,
@@ -438,6 +452,7 @@ export default function EmployeesPage() {
       <AppHeader user={currentUser} />
 
       <main className="mx-auto max-w-[1640px] px-5 py-6">
+        <MobileAdminNotice />
         <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <h1 className="flex items-center gap-2.5 text-xl font-bold text-slate-700">
             <Users className="h-6 w-6 text-indigo-400" />
@@ -479,62 +494,147 @@ export default function EmployeesPage() {
         </div>
 
         {/* Filters */}
-        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="relative min-w-[240px] flex-1">
-            <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="社員番号・氏名・マネージャーで検索..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-10 pr-3 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
-            />
+        <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-[240px] flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="社員番号・氏名・フリガナ・マネージャーで検索..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-10 pr-9 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="検索語をクリア"
+                  className="absolute right-2.5 top-2 flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-600"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 text-sm">
+              {[
+                { key: 'ALL', label: 'すべて' },
+                { key: 'TOKUTEI', label: '特定技能' },
+                { key: 'TRAINEE', label: '技能実習生' },
+              ].map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setCategoryFilter(item.key)}
+                  className={`rounded-xl border px-3.5 py-2 font-bold transition-colors whitespace-nowrap ${
+                    categoryFilter === item.key
+                      ? 'border-indigo-200/90 bg-indigo-50 text-indigo-700 shadow-2xs'
+                      : 'border-slate-200/80 bg-[#F8FAFC] text-slate-600 hover:bg-slate-100/80 hover:text-slate-800'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              value={managerFilter}
+              onChange={(e) => setManagerFilter(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-700"
+            >
+              <option value="ALL">マネージャー：全員</option>
+              {managers.map((m) => (
+                <option key={m} value={m}>
+                  マネージャー：{m}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-700"
+            >
+              <option value="ALL">状態：すべて</option>
+              <option value="ACTIVE">在籍中</option>
+              <option value="ON_LEAVE">一時休職</option>
+              <option value="RESIGNED">退職済</option>
+            </select>
           </div>
 
-          <div className="flex items-center gap-1.5 text-sm">
-            {[
-              { key: 'ALL', label: 'すべて' },
-              { key: 'TOKUTEI', label: '特定技能' },
-              { key: 'TRAINEE', label: '技能実習生' },
-            ].map((item) => (
+          {/* Search & Filter Result Count Bar */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs tabular-nums">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/75 px-3 py-1 text-sm font-bold text-indigo-700">
+                <span>該当スタッフ：</span>
+                <span className="text-base font-extrabold">
+                  {filteredEmployees.length}
+                </span>
+                <span>名</span>
+                {(search.trim() !== '' ||
+                  categoryFilter !== 'ALL' ||
+                  managerFilter !== 'ALL' ||
+                  statusFilter !== 'ALL') && (
+                  <span className="ml-0.5 text-xs font-semibold text-indigo-500">
+                    （全{employees.length}名中）
+                  </span>
+                )}
+              </span>
+
+              <span className="rounded-lg border border-slate-200/80 bg-[#F9FBFE] px-2.5 py-1 font-semibold text-slate-600">
+                特定技能{' '}
+                <strong className="text-indigo-700">
+                  {
+                    filteredEmployees.filter((e) => e.category === 'TOKUTEI')
+                      .length
+                  }
+                </strong>
+                名
+              </span>
+
+              <span className="rounded-lg border border-slate-200/80 bg-[#F9FBFE] px-2.5 py-1 font-semibold text-slate-600">
+                技能実習生{' '}
+                <strong className="text-teal-700">
+                  {
+                    filteredEmployees.filter((e) => e.category === 'TRAINEE')
+                      .length
+                  }
+                </strong>
+                名
+              </span>
+
+              <span className="rounded-lg border border-slate-200/80 bg-[#F9FBFE] px-2.5 py-1 font-semibold text-slate-600">
+                在籍中{' '}
+                <strong className="text-emerald-700">
+                  {
+                    filteredEmployees.filter((e) => e.status === 'ACTIVE')
+                      .length
+                  }
+                </strong>
+                名
+              </span>
+            </div>
+
+            {(search.trim() !== '' ||
+              categoryFilter !== 'ALL' ||
+              managerFilter !== 'ALL' ||
+              statusFilter !== 'ALL') && (
               <button
-                key={item.key}
                 type="button"
-                onClick={() => setCategoryFilter(item.key)}
-                className={`rounded-xl border px-3.5 py-2 font-bold transition-colors ${
-                  categoryFilter === item.key
-                    ? 'border-indigo-200/90 bg-indigo-50 text-indigo-700 shadow-2xs'
-                    : 'border-slate-200/80 bg-[#F8FAFC] text-slate-600 hover:bg-slate-100/80 hover:text-slate-800'
-                }`}
+                onClick={() => {
+                  setSearch('');
+                  setCategoryFilter('ALL');
+                  setManagerFilter('ALL');
+                  setStatusFilter('ALL');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-200/80 bg-rose-50/80 px-2.5 py-1 font-bold text-rose-700 hover:bg-rose-100/80 transition-colors"
               >
-                {item.label}
+                <X className="h-3.5 w-3.5" />
+                <span>検索条件をクリア</span>
               </button>
-            ))}
+            )}
           </div>
-
-          <select
-            value={managerFilter}
-            onChange={(e) => setManagerFilter(e.target.value)}
-            className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-700"
-          >
-            <option value="ALL">マネージャー：全員</option>
-            {managers.map((m) => (
-              <option key={m} value={m}>
-                マネージャー：{m}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-700"
-          >
-            <option value="ALL">状態：すべて</option>
-            <option value="ACTIVE">在籍中</option>
-            <option value="ON_LEAVE">一時休職</option>
-            <option value="RESIGNED">退職済</option>
-          </select>
         </div>
 
         {/* Table */}
@@ -1011,14 +1111,19 @@ export default function EmployeesPage() {
                   </label>
                   <select
                     id="emp-manager-select"
-                    name="managerName"
-                    value={managerName}
-                    onChange={(e) => setManagerName(e.target.value)}
+                    name="managerUserId"
+                    value={managerUserId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setManagerUserId(nextId);
+                      const found = managerUsers.find((u) => u.id === nextId);
+                      setManagerName(found ? found.name : '');
+                    }}
                     className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   >
                     <option value="">— 未選択 —</option>
                     {managerUsers.map((u) => (
-                      <option key={u.id} value={u.name}>
+                      <option key={u.id} value={u.id}>
                         {u.name}（ID: {u.loginId}）
                       </option>
                     ))}

@@ -335,6 +335,7 @@ export async function GET(req: Request) {
     const canEdit = canUserEditSchedule(user);
     const { searchParams } = new URL(req.url);
     const requestedWeek = searchParams.get('weekStartDate');
+    const isMobileView = searchParams.get('view') === 'mobile';
 
     const config: OvertimeConfig = await loadOvertimeConfig();
     const todayJst = getTodayJstDateStr();
@@ -488,39 +489,73 @@ export async function GET(req: Request) {
       orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
     });
 
-    // Build all-time Genba experience counts per employee -> genbaId -> shiftCount (exclude soft-deleted weeks)
-    const allAssignmentsForHistory = await prisma.shiftAssignment.findMany({
-      where: {
-        schedule: { deletedAt: null },
-      },
-      select: {
-        employeeId: true,
-        paidHours: true,
-        scheduleId: true,
-        workDate: true,
-        genbaShift: {
-          select: { genbaId: true },
-        },
-      },
-    });
-
+    // Build all-time Genba experience counts per employee -> genbaId -> shiftCount (skip on mobile view)
     const genbaExperienceMap: Record<string, Record<string, number>> = {};
-    for (const row of allAssignmentsForHistory) {
-      const gId = row.genbaShift.genbaId;
-      if (!genbaExperienceMap[row.employeeId]) {
-        genbaExperienceMap[row.employeeId] = {};
+    if (!isMobileView && user.role !== 'VIEWER') {
+      const allAssignmentsForHistory = await prisma.shiftAssignment.findMany({
+        where: {
+          schedule: { deletedAt: null },
+        },
+        select: {
+          employeeId: true,
+          genbaShift: {
+            select: { genbaId: true },
+          },
+        },
+      });
+
+      for (const row of allAssignmentsForHistory) {
+        const gId = row.genbaShift.genbaId;
+        if (!genbaExperienceMap[row.employeeId]) {
+          genbaExperienceMap[row.employeeId] = {};
+        }
+        genbaExperienceMap[row.employeeId][gId] =
+          (genbaExperienceMap[row.employeeId][gId] || 0) + 1;
       }
-      genbaExperienceMap[row.employeeId][gId] =
-        (genbaExperienceMap[row.employeeId][gId] || 0) + 1;
     }
 
     const isNormalViewer = user.role === 'VIEWER';
+    const isLeader = user.role === 'LEADER';
     const canViewAllShiftHours = canUserViewAllShiftHours(user);
     const selfEmployeeId =
       user.employeeId ||
       employees.find((e) => e.employeeCode === user.loginId)?.id ||
       null;
     const viewerEmployeeId = isNormalViewer ? selfEmployeeId : null;
+
+    // Sanitize employee projection: NEVER expose personal contact/address/birthdate fields on /api/schedules
+    const publicEmployees = employees.map((emp) => {
+      const isMine = Boolean(selfEmployeeId && emp.id === selfEmployeeId);
+      const isManagedByMe =
+        isLeader &&
+        (emp.managerUserId === user.id ||
+          (!emp.managerUserId &&
+            Boolean(emp.managerName) &&
+            emp.managerName.trim() === user.name.trim()));
+      return {
+        id: emp.id,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        furigana: emp.furigana,
+        category: emp.category,
+        managerUserId: emp.managerUserId,
+        managerName: emp.managerName,
+        status: emp.status,
+        notes: canViewAllShiftHours || isMine ? emp.notes : '',
+        isMine,
+        isManagedByMe,
+        leaves: emp.leaves.map((lv) => ({
+          id: lv.id,
+          startDate: lv.startDate,
+          endDate: lv.endDate,
+          reason: canViewAllShiftHours || isMine ? lv.reason : '',
+        })),
+      };
+    });
+
+    const managedEmployeeIds = new Set(
+      publicEmployees.filter((e) => e.isManagedByMe).map((e) => e.id)
+    );
 
     const maskGenbaShiftHours = <
       T extends { shifts: Array<{ paidHours: number | null }> },
@@ -555,10 +590,10 @@ export async function GET(req: Request) {
           (ds) => !isPastScheduleWeek(ds.weekEndDate, todayJst)
         ),
         currentSchedule: null,
-        employees,
-        genbas: isNormalViewer ? [] : maskGenbaShiftHours(genbas),
+        employees: publicEmployees,
+        genbas: isNormalViewer || (isMobileView && isLeader) ? [] : maskGenbaShiftHours(genbas),
         evaluations: {},
-        genbaExperienceMap: isNormalViewer ? {} : genbaExperienceMap,
+        genbaExperienceMap,
         holidays,
         config,
         todayJst,
@@ -577,6 +612,7 @@ export async function GET(req: Request) {
       dbStatus === 'ADJUSTING' &&
       targetSchedule.editorSessions.some((es) => es.userId === user.id);
     const isActivelyEditingTarget =
+      !isMobileView &&
       !isTargetPastWeek &&
       ((dbStatus === 'DRAFT' && isCreator) || isTargetParticipant);
 
@@ -795,7 +831,22 @@ export async function GET(req: Request) {
             genbas.filter((g) => myGenbaIds.has(g.id))
           );
         })()
-      : maskGenbaShiftHours(genbas);
+      : isMobileView && isLeader
+        ? (() => {
+            const relevantGenbaIds = new Set(
+              effectiveAssignments
+                .filter(
+                  (a) =>
+                    (selfEmployeeId && a.employeeId === selfEmployeeId) ||
+                    managedEmployeeIds.has(a.employeeId)
+                )
+                .map((a) => a.genbaShift.genbaId)
+            );
+            return maskGenbaShiftHours(
+              genbas.filter((g) => relevantGenbaIds.has(g.id))
+            );
+          })()
+        : maskGenbaShiftHours(genbas);
 
     const visibleEvaluations = canViewAllShiftHours
       ? evaluations
@@ -809,10 +860,10 @@ export async function GET(req: Request) {
         (ds) => !isPastScheduleWeek(ds.weekEndDate, todayJst)
       ),
       currentSchedule: currentSchedulePayload,
-      employees,
+      employees: publicEmployees,
       genbas: visibleGenbasForUser,
-      evaluations: isNormalViewer ? {} : visibleEvaluations,
-      genbaExperienceMap: isNormalViewer ? {} : genbaExperienceMap,
+      evaluations: visibleEvaluations,
+      genbaExperienceMap,
       holidays,
       config,
       todayJst,

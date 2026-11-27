@@ -400,6 +400,22 @@ export async function PATCH(req: Request) {
       data: updateData,
     });
 
+    const updatedNormalizedRole = normalizeUserRole(
+      updated.role,
+      updated.canEditSchedule
+    );
+    if (updatedNormalizedRole !== 'LEADER') {
+      await prisma.employee.updateMany({
+        where: { managerUserId: updated.id },
+        data: { managerUserId: null, managerName: '' },
+      });
+    } else if (updated.name !== target.name) {
+      await prisma.employee.updateMany({
+        where: { managerUserId: updated.id },
+        data: { managerName: updated.name },
+      });
+    }
+
     return NextResponse.json({
       user: {
         id: updated.id,

@@ -22,9 +22,13 @@ export default function ChangePasswordPage() {
 
   useEffect(() => {
     fetch('/api/auth/me')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.user) setUser(d.user);
+      .then(async (r) => {
+        const d = await r.json();
+        if (!r.ok || !d.user) {
+          window.location.replace('/login');
+          return;
+        }
+        setUser(d.user);
       })
       .catch(() => {});
   }, []);

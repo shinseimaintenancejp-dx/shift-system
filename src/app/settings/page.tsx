@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SlidersHorizontal, Save, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
+import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { ToastSnackbar } from '@/components/ToastSnackbar';
 import { SessionUser } from '@/lib/auth';
 import { DEFAULT_OVERTIME_RULES, OvertimeConfig } from '@/lib/overtime-engine';
@@ -19,7 +20,11 @@ export default function SettingsPage() {
     Promise.all([fetch('/api/auth/me'), fetch('/api/settings')])
       .then(async ([meRes, cfgRes]) => {
         const meData = await meRes.json();
-        if (meData.user) setCurrentUser(meData.user);
+        if (!meRes.ok || !meData.user) {
+          window.location.replace('/login');
+          return;
+        }
+        setCurrentUser(meData.user);
         if (cfgRes.ok) {
           const cfgData = await cfgRes.json();
           if (cfgData.config) setConfig(cfgData.config);
@@ -71,6 +76,7 @@ export default function SettingsPage() {
       <AppHeader user={currentUser} />
 
       <main className="mx-auto max-w-4xl px-5 py-6">
+        <MobileAdminNotice />
         <div className="mb-5">
           <h1 className="flex items-center gap-2.5 text-xl font-bold text-slate-700">
             <SlidersHorizontal className="h-6 w-6 text-indigo-400" />

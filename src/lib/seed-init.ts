@@ -20,10 +20,40 @@ export async function ensureEmployeeCodesNormalized(): Promise<void> {
     try {
       await ensureWalMode();
       const employees = await prisma.employee.findMany({
-        select: { id: true, employeeCode: true },
+        select: {
+          id: true,
+          employeeCode: true,
+          managerName: true,
+          managerUserId: true,
+        },
       });
 
+      const managerUsers = await prisma.user.findMany({
+        where: {
+          isActive: true,
+          OR: [{ role: 'LEADER' }, { role: 'VIEWER', canEditSchedule: true }],
+        },
+        select: { id: true, name: true },
+      });
+      const managerIdByName = new Map<string, string>();
+      for (const mu of managerUsers) {
+        const trimmed = mu.name.trim();
+        if (trimmed && !managerIdByName.has(trimmed)) {
+          managerIdByName.set(trimmed, mu.id);
+        }
+      }
+
       for (const emp of employees) {
+        if (!emp.managerUserId && emp.managerName.trim()) {
+          const matchedManagerId = managerIdByName.get(emp.managerName.trim());
+          if (matchedManagerId) {
+            await prisma.employee.update({
+              where: { id: emp.id },
+              data: { managerUserId: matchedManagerId },
+            });
+          }
+        }
+
         if (emp.employeeCode.length === EMPLOYEE_CODE_LENGTH && /^\d{5}$/.test(emp.employeeCode)) {
           continue;
         }

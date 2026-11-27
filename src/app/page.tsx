@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import dynamic from 'next/dynamic';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -47,6 +48,7 @@ import {
   HandoverTargetState,
   ScheduleDialogs,
 } from '@/components/schedule/ScheduleDialogs';
+import { useIsMobileLayout, isMobileViewportNow } from '@/hooks/useIsMobileLayout';
 import { useScheduleSync } from '@/hooks/useScheduleSync';
 import { useWriteTracker } from '@/hooks/useWriteTracker';
 import { SessionUser } from '@/lib/auth';
@@ -79,7 +81,12 @@ import {
   WEEKDAYS,
 } from '@/types/schedule';
 
+const MobileScheduleWorkspace = dynamic(
+  () => import('@/components/mobile/MobileScheduleWorkspace')
+);
+
 export default function ScheduleHomePage() {
+  const isMobileLayout = useIsMobileLayout();
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
   const [schedules, setSchedules] = useState<ScheduleSummary[]>([]);
   const [deletedSchedules, setDeletedSchedules] = useState<
@@ -98,6 +105,7 @@ export default function ScheduleHomePage() {
   const [holidays, setHolidays] = useState<Record<string, string>>({});
   const [config, setConfig] = useState<OvertimeConfig | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // View Modes: GRID (シフト表) | HEADCOUNT (現場定員) | ROSTER (現場別メンバー) | MOBILE (カード表示)
@@ -240,20 +248,26 @@ export default function ScheduleHomePage() {
 
       if (!isSilent) {
         setLoading(true);
+        setLoadError(null);
       }
       try {
         if (!isSilent || !currentUserIdRef.current) {
           const meRes = await fetch('/api/auth/me');
           const meData = await meRes.json();
-          if (meData.user) {
-            setCurrentUser(meData.user);
-            currentUserIdRef.current = meData.user.id;
+          if (!meRes.ok || !meData.user) {
+            window.location.replace('/login');
+            return;
           }
+          setCurrentUser(meData.user);
+          currentUserIdRef.current = meData.user.id;
         }
 
         const params = new URLSearchParams();
         if (weekStartDate) {
           params.set('weekStartDate', weekStartDate);
+        }
+        if (isMobileViewportNow()) {
+          params.set('view', 'mobile');
         }
         const qs = params.toString();
         const url = qs ? `/api/schedules?${qs}` : '/api/schedules';
@@ -310,6 +324,12 @@ export default function ScheduleHomePage() {
               });
             });
           }
+        } else if (!isSilent) {
+          setLoadError('データの読み込みに失敗しました。通信状況をご確認のうえ再読み込みしてください。');
+        }
+      } catch {
+        if (!isSilent) {
+          setLoadError('通信エラーが発生しました。ネットワーク接続をご確認のうえ再読み込みしてください。');
         }
       } finally {
         if (!isSilent) {
@@ -320,9 +340,23 @@ export default function ScheduleHomePage() {
     [resetTracker]
   );
 
+  const prevIsMobileRef = useRef<boolean>(isMobileLayout);
+
   useEffect(() => {
-    loadScheduleData();
+    const initialWeek =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('w') || undefined
+        : undefined;
+    void loadScheduleData(initialWeek);
   }, [loadScheduleData]);
+
+  // If viewport transitions from mobile -> PC, reload full PC payload (genbaExperienceMap, full genbas)
+  useEffect(() => {
+    if (prevIsMobileRef.current && !isMobileLayout) {
+      void loadScheduleData(currentSchedule?.weekStartDate, { silent: true });
+    }
+    prevIsMobileRef.current = isMobileLayout;
+  }, [isMobileLayout, currentSchedule?.weekStartDate, loadScheduleData]);
 
   const scrollToDayColumn = useCallback((day: number, smooth = true) => {
     const container = scrollContainerRef.current;
@@ -353,7 +387,12 @@ export default function ScheduleHomePage() {
     isNormalStaff && viewMode === 'HEADCOUNT' ? 'GRID' : viewMode;
 
   useEffect(() => {
-    if (!loading && currentSchedule && effectiveViewMode === 'GRID') {
+    if (
+      !isMobileLayout &&
+      !loading &&
+      currentSchedule &&
+      effectiveViewMode === 'GRID'
+    ) {
       const isViewingCurrentWeek =
         currentSchedule.weekStartDate <= serverTodayJst &&
         currentSchedule.weekEndDate >= serverTodayJst;
@@ -368,6 +407,7 @@ export default function ScheduleHomePage() {
     }
   }, [
     loading,
+    isMobileLayout,
     currentSchedule,
     effectiveViewMode,
     todayDayOfWeek,
@@ -491,7 +531,7 @@ export default function ScheduleHomePage() {
           : undefined;
 
   useScheduleSync({
-    enabled: Boolean(syncExpectedStatus),
+    enabled: !isMobileLayout && Boolean(syncExpectedStatus),
     scheduleId: currentSchedule?.id,
     weekStartDate: currentSchedule?.weekStartDate,
     expectedStatus: syncExpectedStatus,
@@ -672,6 +712,7 @@ export default function ScheduleHomePage() {
         const match =
           emp.employeeCode.toLowerCase().includes(q) ||
           emp.fullName.toLowerCase().includes(q) ||
+          (emp.furigana || '').toLowerCase().includes(q) ||
           emp.managerName.toLowerCase().includes(q);
         if (!match) return false;
       }
@@ -1337,6 +1378,25 @@ export default function ScheduleHomePage() {
     window.print();
   };
 
+  if (loadError && !currentUser) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FCFDFF] px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-slate-200/80 bg-white p-6 text-center shadow-xs">
+          <AlertTriangle className="mx-auto h-9 w-9 text-amber-500" />
+          <p className="mt-3 text-sm font-bold text-slate-700">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => void loadScheduleData()}
+            className="mt-4 inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/90 px-4 py-2 text-sm font-bold text-indigo-700 hover:bg-indigo-100/80"
+          >
+            <RefreshCw className="h-4 w-4" />
+            <span>再読み込み</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!currentUser || loading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-base font-medium text-slate-500">
@@ -1349,7 +1409,27 @@ export default function ScheduleHomePage() {
     <div className="min-h-screen bg-[#FCFDFF]">
       <AppHeader user={currentUser} />
 
-      <main className="print-container mx-auto w-full max-w-[2560px] px-4 py-5 sm:px-6">
+      {isMobileLayout ? (
+        <MobileScheduleWorkspace
+          currentUser={currentUser}
+          schedules={schedules}
+          currentSchedule={currentSchedule}
+          employees={employees}
+          genbas={genbas}
+          evaluations={evaluations}
+          holidays={holidays}
+          config={config}
+          todayJst={serverTodayJst}
+          todayDayOfWeek={todayDayOfWeek}
+          myEmployeeId={myEmployeeId}
+          canViewAllShiftHours={canViewAllShiftHours}
+          shortageSlotCount={shortageSlotCount}
+          onSelectWeek={(w) => loadScheduleData(w)}
+          onSilentReload={(w) => loadScheduleData(w, { silent: true })}
+        />
+      ) : (
+        <>
+          <main className="print-container mx-auto w-full max-w-[2560px] px-4 py-5 sm:px-6">
         {!isNormalStaff && currentSchedule && (
           <PrintScheduleView
             currentSchedule={currentSchedule}
@@ -2796,6 +2876,8 @@ export default function ScheduleHomePage() {
         onRestoreWeek={handleRestoreDeletedWeek}
         onPurgeWeek={handlePurgeDeletedWeek}
       />
+        </>
+      )}
 
       <ToastSnackbar message={toastMsg} onClose={() => setToastMsg(null)}>
         {pendingRemoteUpdate && currentSchedule && (

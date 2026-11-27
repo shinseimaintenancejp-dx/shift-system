@@ -9,10 +9,14 @@ export interface EmployeeRecord {
   id: string;
   employeeCode: string;
   fullName: string;
+  furigana?: string;
   category: 'TOKUTEI' | 'TRAINEE';
+  managerUserId?: string | null;
   managerName: string;
   status: 'ACTIVE' | 'ON_LEAVE' | 'RESIGNED';
   notes: string;
+  isMine?: boolean;
+  isManagedByMe?: boolean;
   leaves: LeaveRecord[];
 }
 

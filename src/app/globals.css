@@ -32,6 +32,42 @@ dialog.app-dialog::backdrop {
   overscroll-behavior: contain;
 }
 
+/* Mobile Bottom Sheet (<dialog className="app-dialog mobile-bottom-sheet">) */
+dialog.mobile-bottom-sheet:modal {
+  margin: auto 0 0 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: 86dvh;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  overscroll-behavior: contain;
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    translate 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@starting-style {
+  dialog.mobile-bottom-sheet:modal {
+    opacity: 0;
+    translate: 0 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.mobile-bottom-sheet:modal {
+    translate: none;
+    transition-duration: 0.1s;
+  }
+
+  @starting-style {
+    dialog.mobile-bottom-sheet:modal {
+      translate: none;
+    }
+  }
+}
+
 /* Top-right Toast / Snackbar smooth top-to-bottom entry animation (compositor-only opacity + translate) */
 .toast-slide-down {
   opacity: 1;

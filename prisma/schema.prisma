@@ -17,34 +17,39 @@ model User {
   canEditSchedule    Boolean   @default(false)
   mustChangePassword Boolean   @default(true)
   isActive           Boolean   @default(true)
-  employeeId         String?   @unique
-  employee           Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  employeeId         String?    @unique
+  employee           Employee?  @relation("EmployeeAccount", fields: [employeeId], references: [id], onDelete: SetNull)
+  managedEmployees   Employee[] @relation("ManagerEmployees")
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
 }
 
 model Employee {
-  id           String            @id @default(cuid())
-  employeeCode String            @unique
-  fullName     String
-  furigana     String            @default("") // フリガナ
-  gender       String            @default("") // 性別
-  birthDate    String            @default("") // 生年月日 (YYYY-MM-DD)
-  postalCode   String            @default("") // 郵便番号
-  address      String            @default("") // 住所
-  phone        String            @default("") // 電話番号
-  mobilePhone  String            @default("") // 携帯番号
-  category     String            @default("TOKUTEI") // TOKUTEI (特定技能) | TRAINEE (技能実習生)
-  managerName  String            @default("")
-  status       String            @default("ACTIVE") // ACTIVE | ON_LEAVE | RESIGNED
-  hireDate     String            @default("") // 入社年月日 (YYYY-MM-DD)
-  displayOrder Int               @default(0)
-  notes        String            @default("")
-  user         User?
-  leaves       EmployeeLeave[]
-  assignments  ShiftAssignment[]
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  id            String            @id @default(cuid())
+  employeeCode  String            @unique
+  fullName      String
+  furigana      String            @default("") // フリガナ
+  gender        String            @default("") // 性別
+  birthDate     String            @default("") // 生年月日 (YYYY-MM-DD)
+  postalCode    String            @default("") // 郵便番号
+  address       String            @default("") // 住所
+  phone         String            @default("") // 電話番号
+  mobilePhone   String            @default("") // 携帯番号
+  category      String            @default("TOKUTEI") // TOKUTEI (特定技能) | TRAINEE (技能実習生)
+  managerUserId String?
+  managerUser   User?             @relation("ManagerEmployees", fields: [managerUserId], references: [id], onDelete: SetNull)
+  managerName   String            @default("")
+  status        String            @default("ACTIVE") // ACTIVE | ON_LEAVE | RESIGNED
+  hireDate      String            @default("") // 入社年月日 (YYYY-MM-DD)
+  displayOrder  Int               @default(0)
+  notes         String            @default("")
+  user          User?             @relation("EmployeeAccount")
+  leaves        EmployeeLeave[]
+  assignments   ShiftAssignment[]
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([managerUserId])
 }
 
 model EmployeeLeave {

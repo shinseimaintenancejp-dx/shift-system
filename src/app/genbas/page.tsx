@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
+import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { SearchableGenbaSelect } from '@/components/SearchableGenbaSelect';
 import { ToastSnackbar } from '@/components/ToastSnackbar';
 import { SessionUser } from '@/lib/auth';
@@ -153,7 +154,11 @@ export default function GenbasPage() {
         fetch('/api/genbas'),
       ]);
       const meData = await meRes.json();
-      if (meData.user) setCurrentUser(meData.user);
+      if (!meRes.ok || !meData.user) {
+        window.location.replace('/login');
+        return;
+      }
+      setCurrentUser(meData.user);
 
       if (gRes.ok) {
         const gData = await gRes.json();
@@ -564,6 +569,7 @@ export default function GenbasPage() {
       <AppHeader user={currentUser} />
 
       <main className="mx-auto max-w-[1640px] px-5 py-6">
+        <MobileAdminNotice />
         {/* Header & Mode Switcher */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <h1 className="flex items-center gap-2.5 text-xl font-bold text-slate-700">
