@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { SlidersHorizontal, Save, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
-import { ToastSnackbar } from '@/components/ToastSnackbar';
+import { ToastSnackbar, type ToastTone } from '@/components/ToastSnackbar';
 import type { SessionUser } from '@/lib/jwt';
 import {
   isSuperAdmin,
@@ -17,8 +17,21 @@ export default function SettingsPage() {
   const [config, setConfig] = useState<OvertimeConfig>(DEFAULT_OVERTIME_RULES);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [savedToast, setSavedToast] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<ToastTone>('success');
   const savedToastTimerRef = useRef<number | null>(null);
+
+  const showToast = (msg: string, tone: ToastTone = 'success') => {
+    setToastTone(tone);
+    setToastMsg(msg);
+    if (savedToastTimerRef.current) {
+      window.clearTimeout(savedToastTimerRef.current);
+    }
+    savedToastTimerRef.current = window.setTimeout(
+      () => setToastMsg(null),
+      9000
+    );
+  };
 
   useEffect(() => {
     Promise.all([fetch('/api/auth/me'), fetch('/api/settings')])
@@ -43,8 +56,31 @@ export default function SettingsPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (
+      !Number.isFinite(config.staleEditorDays) ||
+      config.staleEditorDays < 1 ||
+      config.staleEditorDays > 30
+    ) {
+      showToast(
+        '「放置」判定までの日数は1〜30日の範囲で入力してください。',
+        'error'
+      );
+      return;
+    }
+    if (
+      !Number.isFinite(config.autoRemoveEditorDays) ||
+      config.autoRemoveEditorDays < 1 ||
+      config.autoRemoveEditorDays > 90
+    ) {
+      showToast(
+        '自動解除までの日数は1〜90日の範囲で入力してください。',
+        'error'
+      );
+      return;
+    }
+
     setSaving(true);
-    setSavedToast(false);
+    setToastMsg(null);
     try {
       const res = await fetch('/api/settings', {
         method: 'PUT',
@@ -54,17 +90,10 @@ export default function SettingsPage() {
       if (res.ok) {
         const data = await res.json();
         setConfig(data.config);
-        setSavedToast(true);
-        if (savedToastTimerRef.current) {
-          window.clearTimeout(savedToastTimerRef.current);
-        }
-        savedToastTimerRef.current = window.setTimeout(
-          () => setSavedToast(false),
-          9000
-        );
+        showToast('設定を保存しました。', 'success');
       } else {
         const data = await res.json().catch(() => ({}));
-        alert(data.error || '設定の保存に失敗しました。');
+        showToast(data.error || '設定の保存に失敗しました。', 'error');
       }
     } finally {
       setSaving(false);
@@ -92,7 +121,7 @@ export default function SettingsPage() {
           </h1>
         </div>
 
-        <form onSubmit={handleSave} className="space-y-6">
+        <form onSubmit={handleSave} noValidate className="space-y-6">
           {/* Section 1: Weekly Company Rule */}
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
             <h2 className="text-base font-extrabold text-slate-900">
@@ -416,8 +445,9 @@ export default function SettingsPage() {
       </main>
 
       <ToastSnackbar
-        message={savedToast ? '設定を保存しました。' : null}
-        onClose={() => setSavedToast(false)}
+        message={toastMsg}
+        tone={toastTone}
+        onClose={() => setToastMsg(null)}
       />
     </div>
   );

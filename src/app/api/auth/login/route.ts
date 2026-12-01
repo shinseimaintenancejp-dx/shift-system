@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import {
   normalizeEmployeeCode,
+  normalizeLoginNameKey,
   normalizeSystemAccountLoginId,
 } from '@/lib/employee-code';
 import { ensureDatabaseSeeded } from '@/lib/seed-init';
@@ -18,22 +19,30 @@ export async function POST(req: Request) {
 
     const body = (await req.json()) as {
       loginId?: string;
+      identifier?: string;
       password?: string;
     };
-    const rawLoginId = (body.loginId || '').trim();
+    const rawLoginId = (body.identifier || body.loginId || '').trim();
     const password = body.password || '';
 
     if (!rawLoginId || !password) {
       return NextResponse.json(
-        { error: 'ログインIDとパスワードを入力してください。' },
+        { error: 'ログイン名・IDとパスワードを入力してください。' },
         { status: 400 }
       );
     }
 
+    const nameKey = normalizeLoginNameKey(rawLoginId);
     const normalizedCode =
       normalizeEmployeeCode(rawLoginId) ??
       normalizeSystemAccountLoginId(rawLoginId);
     const user =
+      (nameKey
+        ? await prisma.user.findFirst({
+            where: { loginNameKey: nameKey },
+            include: { modulePermissions: true },
+          })
+        : null) ??
       (normalizedCode
         ? await prisma.user.findUnique({
             where: { loginId: normalizedCode },
@@ -47,7 +56,7 @@ export async function POST(req: Request) {
 
     if (!user || !user.isActive) {
       return NextResponse.json(
-        { error: 'ログインIDまたはパスワードが正しくありません。' },
+        { error: 'ログイン名（ID）またはパスワードが正しくありません。' },
         { status: 401 }
       );
     }
@@ -55,7 +64,7 @@ export async function POST(req: Request) {
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) {
       return NextResponse.json(
-        { error: 'ログインIDまたはパスワードが正しくありません。' },
+        { error: 'ログイン名（ID）またはパスワードが正しくありません。' },
         { status: 401 }
       );
     }

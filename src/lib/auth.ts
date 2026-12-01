@@ -1,7 +1,14 @@
 import { cookies } from 'next/headers';
+import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import {
+  normalizeEmployeeCode,
+  normalizeLoginNameKey,
+  normalizeSystemAccountLoginId,
+} from './employee-code';
+import {
   ensureEmployeeCodesNormalized,
+  ensureEmployeeDefaultLoginNames,
   ensureModularRbacMigrated,
 } from './seed-init';
 import { OfficeScheduleLevel } from './office/constants';
@@ -67,6 +74,7 @@ export {
 export function buildSessionUserFromDbUser(dbUser: {
   id: string;
   loginId: string;
+  loginName?: string | null;
   name: string;
   role: string;
   systemRole: string;
@@ -103,6 +111,7 @@ export function buildSessionUserFromDbUser(dbUser: {
   return {
     id: dbUser.id,
     loginId: dbUser.loginId,
+    loginName: dbUser.loginName ?? null,
     name: dbUser.name,
     role: syncedLegacy.role,
     systemRole: modular.systemRole,
@@ -120,6 +129,7 @@ export function buildSessionUserFromDbUser(dbUser: {
 export async function getCurrentUser(): Promise<SessionUser | null> {
   try {
     await ensureEmployeeCodesNormalized();
+    await ensureEmployeeDefaultLoginNames();
     await ensureModularRbacMigrated();
     const cookieStore = await cookies();
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
@@ -175,4 +185,46 @@ export function generateInitialPassword(employeeCode: string): string {
   }
   const cleanCode = employeeCode.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6);
   return `Ks@${cleanCode || '100'}${suffix}`;
+}
+
+/**
+ * Ensures a normalized `loginNameKey` does not collide with any other user's
+ * `loginNameKey` or `loginId` (case-insensitive / zero-padded code / S-code).
+ * Returns a Japanese error message string on conflict, or `null` if available.
+ */
+export async function assertLoginNameAvailable(
+  db: Prisma.TransactionClient | typeof prisma,
+  loginNameKey: string | null,
+  excludeUserId?: string
+): Promise<string | null> {
+  if (!loginNameKey) return null;
+
+  const existingByKey = await db.user.findFirst({
+    where: { loginNameKey },
+    select: { id: true, name: true, loginId: true },
+  });
+  if (existingByKey && existingByKey.id !== excludeUserId) {
+    return `ログイン名は既に「${existingByKey.name}（ID: ${existingByKey.loginId}）」で使用されています。別のログイン名を入力してください。`;
+  }
+
+  const empCandidate = normalizeEmployeeCode(loginNameKey);
+  const sysCandidate = normalizeSystemAccountLoginId(loginNameKey);
+  const allUsers = await db.user.findMany({
+    where: excludeUserId ? { NOT: { id: excludeUserId } } : undefined,
+    select: { id: true, loginId: true, name: true },
+  });
+
+  const collision = allUsers.find((u) => {
+    const idKey = normalizeLoginNameKey(u.loginId);
+    if (idKey === loginNameKey) return true;
+    if (empCandidate && u.loginId === empCandidate) return true;
+    if (sysCandidate && u.loginId === sysCandidate) return true;
+    return false;
+  });
+
+  if (collision) {
+    return `ログイン名は他のユーザーのログインID（${collision.loginId}）と重複するため使用できません。`;
+  }
+
+  return null;
 }

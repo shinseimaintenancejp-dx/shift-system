@@ -901,7 +901,11 @@ export function BulletinRichEditor({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-bold text-indigo-900">リンク先URL:</span>
             <input
-              type="url"
+              type="text"
+              inputMode="url"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
               value={linkUrlInput}
               onChange={(e) => setLinkUrlInput(e.target.value)}
               onKeyDown={(e) => {

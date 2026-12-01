@@ -12,12 +12,20 @@ import {
   SlidersHorizontal,
   Sparkles,
   UserCheck,
+  Pencil,
+  X,
 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { OfficeModalDialog } from '@/components/office/OfficeModalDialog';
-import { ToastSnackbar } from '@/components/ToastSnackbar';
+import { ToastSnackbar, type ToastTone } from '@/components/ToastSnackbar';
+import {
+  formatInitialCredentialsForCopy,
+  LOGIN_NAME_RULE_HINT,
+  MAX_LOGIN_NAME_LENGTH,
+  normalizeLoginName,
+} from '@/lib/employee-code';
 import type { SessionUser } from '@/lib/jwt';
 import {
   canManageUsers,
@@ -47,6 +55,7 @@ import {
 interface UserRecord {
   id: string;
   loginId: string;
+  loginName: string | null;
   name: string;
   systemRole: SystemRole;
   isShiftManager: boolean;
@@ -90,11 +99,19 @@ export default function UsersPage() {
   const [scopeFilter, setScopeFilter] = useState<ScopeFilterKey>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<ToastTone>('success');
 
   // Create Account Modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [nextLoginId, setNextLoginId] = useState('S00001');
   const [newName, setNewName] = useState('');
+  const [newLoginName, setNewLoginName] = useState('');
+  const [editingLoginNameUserId, setEditingLoginNameUserId] = useState<
+    string | null
+  >(null);
+  const [editingLoginNameVal, setEditingLoginNameVal] = useState('');
+  const [editingLoginNameError, setEditingLoginNameError] = useState('');
+  const [savingLoginName, setSavingLoginName] = useState(false);
   const [selectedPresetKey, setSelectedPresetKey] = useState<
     PermissionPresetKey | 'CUSTOM'
   >('OFFICE_ONLY');
@@ -112,9 +129,11 @@ export default function UsersPage() {
   // Delete confirmation dialog
   const [deleteTarget, setDeleteTarget] = useState<UserRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const toastTimerRef = useRef<number | null>(null);
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: ToastTone = 'success') => {
+    setToastTone(tone);
     setToastMsg(msg);
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
@@ -216,6 +235,7 @@ export default function UsersPage() {
   const openCreateModal = () => {
     setFormError('');
     setNewName('');
+    setNewLoginName('');
     setShowAdvancedCreate(false);
     const defaultPreset = allowedPresets[0] || USER_PERMISSION_PRESETS[0];
     if (allowedPresets.length > 0) {
@@ -236,6 +256,15 @@ export default function UsersPage() {
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    if (!newName.trim()) {
+      setFormError('氏名・表示名を入力してください。');
+      return;
+    }
+    const parsedLoginName = normalizeLoginName(newLoginName);
+    if (parsedLoginName.error) {
+      setFormError(parsedLoginName.error);
+      return;
+    }
     setCreatingUser(true);
     try {
       const effectivePortal =
@@ -248,6 +277,7 @@ export default function UsersPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: newName,
+          loginName: parsedLoginName.loginName || undefined,
           systemRole: newSystemRole,
           portalLevel: effectivePortal,
           shiftLevel: effectiveShift,
@@ -263,6 +293,7 @@ export default function UsersPage() {
 
       setShowCreateModal(false);
       setNewName('');
+      setNewLoginName('');
       if (typeof data.nextLoginId === 'string' && data.nextLoginId) {
         setNextLoginId(data.nextLoginId);
       }
@@ -290,7 +321,7 @@ export default function UsersPage() {
       showToast(successMsg);
       loadData();
     } else {
-      alert(data.error || 'アカウント権限の更新に失敗しました。');
+      showToast(data.error || 'アカウント権限の更新に失敗しました。', 'error');
     }
   };
 
@@ -310,12 +341,13 @@ export default function UsersPage() {
       );
       loadData();
     } else {
-      alert(data.error || 'パスワード再発行に失敗しました。');
+      showToast(data.error || 'パスワード再発行に失敗しました。', 'error');
     }
   };
 
   const handleConfirmDeleteUser = async () => {
     if (!deleteTarget) return;
+    setDeleteError('');
     setDeleting(true);
     try {
       const res = await fetch(
@@ -324,19 +356,68 @@ export default function UsersPage() {
       );
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'アカウントの削除に失敗しました。');
+        setDeleteError(data.error || 'アカウントの削除に失敗しました。');
         return;
       }
       showToast(`アカウント「${deleteTarget.name}」を削除しました。`);
       setDeleteTarget(null);
+      setDeleteError('');
       loadData();
     } finally {
       setDeleting(false);
     }
   };
 
+  const handleSaveInlineLoginName = async (u: UserRecord) => {
+    setEditingLoginNameError('');
+    const trimmed = editingLoginNameVal.trim();
+    const parsed = normalizeLoginName(trimmed, {
+      allowNumericLoginId: u.employeeId ? u.loginId : null,
+    });
+    if (parsed.error) {
+      setEditingLoginNameError(parsed.error);
+      showToast(parsed.error, 'error');
+      return;
+    }
+    setSavingLoginName(true);
+    try {
+      const res = await fetch('/api/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: u.id,
+          loginName: trimmed,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const errMsg = data.error || 'ログイン名の更新に失敗しました。';
+        setEditingLoginNameError(errMsg);
+        showToast(errMsg, 'error');
+        return;
+      }
+      const savedName: string | null = data.user?.loginName ?? null;
+      setEditingLoginNameUserId(null);
+      setEditingLoginNameError('');
+      showToast(
+        u.employeeId && !trimmed
+          ? `${u.name} のログイン名を初期値（${u.loginId}）に戻しました。`
+          : savedName
+            ? `${u.name} のログイン名を「${savedName}」に設定しました。`
+            : `${u.name} のログイン名を解除しました。`
+      );
+      loadData();
+    } finally {
+      setSavingLoginName(false);
+    }
+  };
+
   const copyCredentials = (u: UserRecord) => {
-    const text = `ログインID: ${u.loginId} / 初期パスワード: ${u.initialPassword || '（変更済）'}`;
+    const text = formatInitialCredentialsForCopy({
+      loginId: u.loginId,
+      loginName: u.loginName,
+      initialPassword: u.initialPassword,
+    });
     navigator.clipboard.writeText(text);
     setCopiedId(u.id);
     setTimeout(() => setCopiedId(null), 2000);
@@ -369,6 +450,7 @@ export default function UsersPage() {
         const q = search.trim().toLowerCase();
         return (
           u.loginId.toLowerCase().includes(q) ||
+          (u.loginName || '').toLowerCase().includes(q) ||
           u.name.toLowerCase().includes(q) ||
           u.summaryBadge.label.toLowerCase().includes(q) ||
           (u.employee?.managerName || '').toLowerCase().includes(q)
@@ -476,8 +558,8 @@ export default function UsersPage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="ログインID・氏名・役割・マネージャーで検索..."
-              aria-label="ログインID・氏名・役割・マネージャーで検索"
+              placeholder="ログインID・ログイン名・氏名・役割・マネージャーで検索..."
+              aria-label="ログインID・ログイン名・氏名・役割・マネージャーで検索"
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
@@ -539,7 +621,7 @@ export default function UsersPage() {
               <thead>
                 <tr className="border-b border-slate-200/80 bg-[#F9FBFE] text-slate-600">
                   <th className="px-4 py-3.5 font-bold whitespace-nowrap">
-                    ログインID
+                    ログインID / ログイン名
                   </th>
                   <th className="px-4 py-3.5 font-bold whitespace-nowrap">
                     氏名・区分
@@ -599,9 +681,118 @@ export default function UsersPage() {
                         key={u.id}
                         className="hover:bg-[#F7FAFF] transition-colors"
                       >
-                        {/* 1. Login ID */}
-                        <td className="px-4 py-3.5 font-mono font-bold text-slate-700 tabular-nums whitespace-nowrap">
-                          {u.loginId}
+                        {/* 1. Login ID & Free-form Login Name */}
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <div className="font-mono font-bold text-slate-700 tabular-nums">
+                            {u.loginId}
+                          </div>
+                          {editingLoginNameUserId === u.id ? (
+                            <div className="mt-1 space-y-1">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  maxLength={MAX_LOGIN_NAME_LENGTH}
+                                  autoFocus
+                                  disabled={savingLoginName}
+                                  aria-invalid={Boolean(editingLoginNameError)}
+                                  value={editingLoginNameVal}
+                                  onChange={(e) => {
+                                    setEditingLoginNameVal(e.target.value);
+                                    if (editingLoginNameError) {
+                                      setEditingLoginNameError('');
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (
+                                      e.key === 'Enter' &&
+                                      !e.nativeEvent.isComposing
+                                    ) {
+                                      e.preventDefault();
+                                      handleSaveInlineLoginName(u);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingLoginNameUserId(null);
+                                      setEditingLoginNameError('');
+                                    }
+                                  }}
+                                  title={LOGIN_NAME_RULE_HINT}
+                                  placeholder={
+                                    u.employeeId
+                                      ? '空欄で社員番号に戻す'
+                                      : '半角英数字 . _ -'
+                                  }
+                                  aria-label={`${u.name}のログイン名`}
+                                  className={`w-36 rounded-lg border bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:outline-none ${
+                                    editingLoginNameError
+                                      ? 'border-rose-400 bg-rose-50/30 focus:border-rose-500'
+                                      : 'border-indigo-300 focus:border-indigo-500'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingLoginName}
+                                  onClick={() => handleSaveInlineLoginName(u)}
+                                  aria-label="ログイン名を保存"
+                                  className="inline-flex h-7 items-center rounded-lg border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+                                >
+                                  保存
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingLoginName}
+                                  onClick={() => {
+                                    setEditingLoginNameUserId(null);
+                                    setEditingLoginNameError('');
+                                  }}
+                                  aria-label="キャンセル"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                              {editingLoginNameError && (
+                                <p
+                                  role="alert"
+                                  className="max-w-[230px] whitespace-normal text-[11px] font-semibold leading-snug text-rose-600"
+                                >
+                                  {editingLoginNameError}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="mt-1 flex items-center gap-1.5">
+                              {u.loginName && u.loginName !== u.loginId ? (
+                                <span className="rounded border border-indigo-200/80 bg-indigo-50/70 px-1.5 py-0.5 text-xs font-semibold text-indigo-700">
+                                  {u.loginName}
+                                </span>
+                              ) : u.loginName && u.loginName === u.loginId ? (
+                                <span
+                                  title="初期値（ログインIDと同一）"
+                                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs font-medium text-slate-600 tabular-nums"
+                                >
+                                  {u.loginName}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] font-medium text-slate-400">
+                                  ログイン名未設定
+                                </span>
+                              )}
+                              {editableByMe && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingLoginNameUserId(u.id);
+                                    setEditingLoginNameVal(u.loginName || '');
+                                    setEditingLoginNameError('');
+                                  }}
+                                  title="ログイン名を設定・変更"
+                                  aria-label={`${u.name}のログイン名を設定・変更`}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200/80 bg-white text-slate-400 hover:border-indigo-200 hover:bg-indigo-50/70 hover:text-indigo-700"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
 
                         {/* 2. Name & Affiliation / Summary Badge */}
@@ -871,7 +1062,10 @@ export default function UsersPage() {
                               {!u.employee && u.id !== currentUser.id && (
                                 <button
                                   type="button"
-                                  onClick={() => setDeleteTarget(u)}
+                                  onClick={() => {
+                                    setDeleteError('');
+                                    setDeleteTarget(u);
+                                  }}
                                   className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
                                   title="アカウント削除"
                                   aria-label={`${u.name}のアカウントを削除`}
@@ -913,9 +1107,9 @@ export default function UsersPage() {
           </div>
         )}
 
-        <form onSubmit={handleCreateUser} className="space-y-4">
-          {/* Login ID + Name */}
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-[170px_1fr]">
+        <form onSubmit={handleCreateUser} noValidate className="space-y-4">
+          {/* Login ID + Name + Free-form Login Name */}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-[150px_1fr_1fr]">
             <div>
               <label
                 htmlFor="create-user-login-id"
@@ -938,6 +1132,37 @@ export default function UsersPage() {
 
             <div>
               <label
+                htmlFor="create-user-login-name"
+                className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+              >
+                <span>ログイン名</span>
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                  任意
+                </span>
+              </label>
+              <input
+                id="create-user-login-name"
+                name="loginName"
+                type="text"
+                maxLength={MAX_LOGIN_NAME_LENGTH}
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={newLoginName}
+                onChange={(e) => {
+                  setNewLoginName(e.target.value);
+                  if (formError) setFormError('');
+                }}
+                placeholder="例：sato.taro / yamamoto"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              />
+              <p className="mt-1 text-[11px] font-medium text-slate-500">
+                ※{LOGIN_NAME_RULE_HINT}（大文字は自動で小文字になります）。
+              </p>
+            </div>
+
+            <div>
+              <label
                 htmlFor="create-user-name"
                 className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
               >
@@ -956,7 +1181,7 @@ export default function UsersPage() {
                   setNewName(e.target.value);
                   if (formError) setFormError('');
                 }}
-                placeholder="例：佐藤（フロント担当） ／ 山本 部長"
+                placeholder="例：佐藤（フロント担当）"
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
             </div>
@@ -1212,7 +1437,10 @@ export default function UsersPage() {
       {/* Confirm Delete Account Dialog */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteError('');
+        }}
         title="アカウントの削除確認"
         tone="danger"
         icon={<Trash2 className="h-5 w-5" />}
@@ -1222,7 +1450,10 @@ export default function UsersPage() {
               type="button"
               autoFocus
               disabled={deleting}
-              onClick={() => setDeleteTarget(null)}
+              onClick={() => {
+                setDeleteTarget(null);
+                setDeleteError('');
+              }}
               className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
             >
               キャンセル
@@ -1239,17 +1470,31 @@ export default function UsersPage() {
         }
       >
         {deleteTarget && (
-          <p className="text-sm font-medium text-slate-700">
-            アカウント「
-            <strong className="font-bold text-slate-800">
-              {deleteTarget.name}（ID: {deleteTarget.loginId}）
-            </strong>
-            」を完全に削除しますか？この操作は取り消せません。
-          </p>
+          <div className="space-y-3">
+            {deleteError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-semibold text-rose-700"
+              >
+                {deleteError}
+              </div>
+            )}
+            <p className="text-sm font-medium text-slate-700">
+              アカウント「
+              <strong className="font-bold text-slate-800">
+                {deleteTarget.name}（ID: {deleteTarget.loginId}）
+              </strong>
+              」を完全に削除しますか？この操作は取り消せません。
+            </p>
+          </div>
         )}
       </ConfirmDialog>
 
-      <ToastSnackbar message={toastMsg} onClose={() => setToastMsg(null)} />
+      <ToastSnackbar
+        message={toastMsg}
+        tone={toastTone}
+        onClose={() => setToastMsg(null)}
+      />
     </div>
   );
 }

@@ -168,6 +168,7 @@ export default function ScheduleHomePage() {
   // Modals & Dialogs
   const [showNewWeekModal, setShowNewWeekModal] = useState(false);
   const [newWeekMonday, setNewWeekMonday] = useState('2026-11-23');
+  const [newWeekError, setNewWeekError] = useState('');
   const [newWeekMode, setNewWeekMode] = useState<'COPY_PREVIOUS' | 'BLANK'>(
     'COPY_PREVIOUS'
   );
@@ -835,6 +836,17 @@ export default function ScheduleHomePage() {
 
   const handleInitNewWeek = async (e: React.FormEvent) => {
     e.preventDefault();
+    setNewWeekError('');
+    if (!newWeekMonday) {
+      setNewWeekError('開始日（月曜日）を選択してください。');
+      return;
+    }
+    if (newWeekMonday < currentWeekMondayJst) {
+      setNewWeekError(
+        `今週（${currentWeekMondayJst.replace(/-/g, '/')}〜）以降の日付を指定してください（過去の週は作成できません）。`
+      );
+      return;
+    }
     setCreatingWeek(true);
     try {
       const res = await fetch('/api/schedules', {
@@ -849,11 +861,12 @@ export default function ScheduleHomePage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(`⚠️ ${data.error || '週間シフトの作成に失敗しました。'}`);
+        setNewWeekError(data.error || '週間シフトの作成に失敗しました。');
         return;
       }
 
       setShowNewWeekModal(false);
+      setNewWeekError('');
       if (data.copyResult?.message) {
         showToast(data.copyResult.message);
       }
@@ -1482,7 +1495,10 @@ export default function ScheduleHomePage() {
                 <>
                   <button
                     type="button"
-                    onClick={() => setShowNewWeekModal(true)}
+                    onClick={() => {
+                      setNewWeekError('');
+                      setShowNewWeekModal(true);
+                    }}
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 hover:border-indigo-200 hover:bg-indigo-50/60 hover:text-indigo-700 transition-colors whitespace-nowrap"
                     title="新しい週のシフト表を作成"
                   >
@@ -2820,10 +2836,17 @@ export default function ScheduleHomePage() {
         canViewAllShiftHours={canViewAllShiftHours}
         currentEmployeeId={myEmployeeId}
         showNewWeekModal={showNewWeekModal}
-        onCloseNewWeekModal={() => setShowNewWeekModal(false)}
+        onCloseNewWeekModal={() => {
+          setShowNewWeekModal(false);
+          setNewWeekError('');
+        }}
         newWeekMonday={newWeekMonday}
         minWeekMonday={currentWeekMondayJst}
-        onChangeNewWeekMonday={setNewWeekMonday}
+        newWeekError={newWeekError}
+        onChangeNewWeekMonday={(v) => {
+          setNewWeekMonday(v);
+          if (newWeekError) setNewWeekError('');
+        }}
         newWeekMode={newWeekMode}
         onChangeNewWeekMode={setNewWeekMode}
         creatingWeek={creatingWeek}
@@ -2884,7 +2907,13 @@ export default function ScheduleHomePage() {
         </>
       )}
 
-      <ToastSnackbar message={toastMsg} onClose={() => setToastMsg(null)}>
+      <ToastSnackbar
+        message={
+          toastMsg ? toastMsg.replace(/^⚠️\s*/, '') : null
+        }
+        tone={toastMsg?.startsWith('⚠️') ? 'error' : 'success'}
+        onClose={() => setToastMsg(null)}
+      >
         {pendingRemoteUpdate && currentSchedule && (
           <div className="toast-slide-down pointer-events-auto flex items-center justify-between gap-3 rounded-2xl border border-sky-200/80 bg-white/95 px-4 py-3 text-sm font-semibold text-sky-800 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.08)] ring-1 ring-sky-500/10 backdrop-blur-md">
             <div className="flex items-center gap-2">

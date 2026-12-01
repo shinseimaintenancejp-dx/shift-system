@@ -52,6 +52,7 @@ interface ScheduleDialogsProps {
   onCloseNewWeekModal: () => void;
   newWeekMonday: string;
   minWeekMonday: string;
+  newWeekError?: string;
   onChangeNewWeekMonday: (val: string) => void;
   newWeekMode: 'COPY_PREVIOUS' | 'BLANK';
   onChangeNewWeekMode: (mode: 'COPY_PREVIOUS' | 'BLANK') => void;
@@ -117,6 +118,7 @@ export function ScheduleDialogs({
   onCloseNewWeekModal,
   newWeekMonday,
   minWeekMonday,
+  newWeekError,
   onChangeNewWeekMonday,
   newWeekMode,
   onChangeNewWeekMode,
@@ -170,7 +172,16 @@ export function ScheduleDialogs({
               新しい週のシフト表を作成
             </h2>
 
-            <form onSubmit={onSubmitInitNewWeek} className="mt-5 space-y-4">
+            {newWeekError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-700"
+              >
+                {newWeekError}
+              </div>
+            )}
+
+            <form onSubmit={onSubmitInitNewWeek} noValidate className="mt-5 space-y-4">
               <div>
                 <label className="mb-1.5 flex items-center gap-2 text-sm font-bold text-slate-700">
                   <span>開始日（月曜日）</span>
@@ -282,7 +293,7 @@ export function ScheduleDialogs({
               </div>
             </div>
 
-            <form onSubmit={onSubmitHandover} className="mt-5 space-y-4">
+            <form onSubmit={onSubmitHandover} noValidate className="mt-5 space-y-4">
               <div className="space-y-3">
                 {handoverTarget.dayAssignments.map((assign, idx) => {
                   const targetGenbaId = assign.genbaShift.genbaId;

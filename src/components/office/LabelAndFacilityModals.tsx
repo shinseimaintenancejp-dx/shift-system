@@ -194,6 +194,7 @@ export function LabelManagerModal({
         {canManage && (
           <form
             onSubmit={handleAdd}
+            noValidate
             className="space-y-3 rounded-2xl border border-slate-200/80 bg-[#F9FBFE] p-4"
           >
             <div className="flex items-center justify-between gap-2">
@@ -479,6 +480,7 @@ export function FacilityManagerModal({
         {canManage && (
           <form
             onSubmit={handleAdd}
+            noValidate
             className="flex flex-wrap items-end gap-2 rounded-2xl border border-slate-200/80 bg-[#F9FBFE] p-3.5"
           >
             <div className="w-32">

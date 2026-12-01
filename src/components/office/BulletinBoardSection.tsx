@@ -181,6 +181,7 @@ export function BulletinBoardSection({
     null
   );
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const unreadCount = useMemo(
     () => bulletins.filter((b) => b.isUnread).length,
@@ -373,6 +374,7 @@ export function BulletinBoardSection({
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
+    setDeleteError('');
     setDeleting(true);
     try {
       const res = await fetch(
@@ -381,11 +383,12 @@ export function BulletinBoardSection({
       );
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || '掲示の削除に失敗しました。');
+        setDeleteError(data.error || '掲示の削除に失敗しました。');
         return;
       }
       const deletedTitle = deleteTarget.title;
       setDeleteTarget(null);
+      setDeleteError('');
       setMobileSheetItem(null);
       if (selectedBulletinId === deleteTarget.id) {
         onSelectBulletinId(null);
@@ -797,7 +800,10 @@ export function BulletinBoardSection({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setDeleteTarget(activePcBulletin)}
+                        onClick={() => {
+                          setDeleteError('');
+                          setDeleteTarget(activePcBulletin);
+                        }}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/90 px-3.5 py-1.5 text-xs font-bold text-rose-700 hover:border-rose-300 hover:bg-rose-100/80 transition-colors"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -913,7 +919,10 @@ export function BulletinBoardSection({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDeleteTarget(mobileSheetItem)}
+                    onClick={() => {
+                      setDeleteError('');
+                      setDeleteTarget(mobileSheetItem);
+                    }}
                     className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/90 px-4 py-2 text-[15px] font-bold text-rose-700"
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -946,7 +955,7 @@ export function BulletinBoardSection({
         lightDismiss={false}
         maxWidthClass="w-[min(95vw,50rem)]"
       >
-        <form onSubmit={handleSave} className="space-y-4">
+        <form onSubmit={handleSave} noValidate className="space-y-4">
           {formError && (
             <div
               role="alert"
@@ -1105,7 +1114,10 @@ export function BulletinBoardSection({
       {/* Delete Bulletin Confirm Dialog */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteError('');
+        }}
         title="掲示の削除確認"
         tone="danger"
         icon={<Trash2 className="h-5 w-5" />}
@@ -1115,7 +1127,10 @@ export function BulletinBoardSection({
               type="button"
               autoFocus
               disabled={deleting}
-              onClick={() => setDeleteTarget(null)}
+              onClick={() => {
+                setDeleteTarget(null);
+                setDeleteError('');
+              }}
               className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
             >
               キャンセル
@@ -1132,13 +1147,23 @@ export function BulletinBoardSection({
         }
       >
         {deleteTarget && (
-          <p className="text-base text-slate-700">
-            掲示「
-            <strong className="font-bold text-slate-800">
-              {deleteTarget.title}
-            </strong>
-            」を削除しますか？この操作は元に戻せません。
-          </p>
+          <div className="space-y-3">
+            {deleteError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-semibold text-rose-700"
+              >
+                {deleteError}
+              </div>
+            )}
+            <p className="text-base text-slate-700">
+              掲示「
+              <strong className="font-bold text-slate-800">
+                {deleteTarget.title}
+              </strong>
+              」を削除しますか？この操作は元に戻せません。
+            </p>
+          </div>
         )}
       </ConfirmDialog>
     </section>

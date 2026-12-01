@@ -16,7 +16,7 @@ import {
 import { AppHeader } from '@/components/AppHeader';
 import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { SearchableGenbaSelect } from '@/components/SearchableGenbaSelect';
-import { ToastSnackbar } from '@/components/ToastSnackbar';
+import { ToastSnackbar, type ToastTone } from '@/components/ToastSnackbar';
 import type { SessionUser } from '@/lib/jwt';
 import {
   canAccessGenbaPage,
@@ -86,6 +86,7 @@ export default function GenbasPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<ToastTone>('success');
 
   // Ranking state
   const [selectedHistoryGenbaId, setSelectedHistoryGenbaId] =
@@ -137,7 +138,8 @@ export default function GenbasPage() {
   const [csvError, setCsvError] = useState('');
 
   const toastTimerRef = useRef<number | null>(null);
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: ToastTone = 'success') => {
+    setToastTone(tone);
     setToastMsg(msg);
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
@@ -397,6 +399,30 @@ export default function GenbasPage() {
       return;
     }
 
+    const parsedPaidHours = parseFloat(paidHours);
+    if (
+      !Number.isFinite(parsedPaidHours) ||
+      parsedPaidHours < 0.25 ||
+      parsedPaidHours > 24
+    ) {
+      setShiftError('実働時間は0.25〜24時間の範囲で入力してください。');
+      return;
+    }
+
+    const parsedBreakHours = breakHours.trim() ? parseFloat(breakHours) : 0;
+    if (!Number.isFinite(parsedBreakHours) || parsedBreakHours < 0) {
+      setShiftError('休憩時間は0時間以上で入力してください。');
+      return;
+    }
+
+    for (const d of activeDays) {
+      const cnt = dailyCounts[String(d)] ?? 0;
+      if (!Number.isFinite(cnt) || cnt < 0 || cnt > 99) {
+        setShiftError('各曜日の必要人数は0〜99名の範囲で入力してください。');
+        return;
+      }
+    }
+
     if (duplicateHoursWarning && !confirmDuplicate) {
       setShiftError(
         '同じ実働時間のシフトが既に存在します。確認チェックボックスにチェックを入れてください。'
@@ -481,6 +507,9 @@ export default function GenbasPage() {
     if (res.ok) {
       showToast(`シフト枠「${s.codeName}」を削除しました。`);
       loadMasterData();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || 'シフト枠の削除に失敗しました。', 'error');
     }
   };
 
@@ -491,6 +520,9 @@ export default function GenbasPage() {
     if (res.ok) {
       showToast(`現場「${g.name}」を削除しました。`);
       loadMasterData();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || '現場の削除に失敗しました。', 'error');
     }
   };
 
@@ -519,6 +551,10 @@ export default function GenbasPage() {
   const handleImportCsv = async (e: React.FormEvent) => {
     e.preventDefault();
     setCsvError('');
+    if (!csvText.trim()) {
+      setCsvError('CSVファイルを選択するか、CSVデータを貼り付けてください。');
+      return;
+    }
     const res = await fetch('/api/genbas', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1096,7 +1132,7 @@ export default function GenbasPage() {
               </div>
             )}
 
-            <form onSubmit={handleSaveGenba} className="mt-5 space-y-4">
+            <form onSubmit={handleSaveGenba} noValidate className="mt-5 space-y-4">
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <label
@@ -1267,7 +1303,7 @@ export default function GenbasPage() {
               </div>
             )}
 
-            <form onSubmit={handleSaveShift} className="mt-5 space-y-4">
+            <form onSubmit={handleSaveShift} noValidate className="mt-5 space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="sm:col-span-2">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -1487,7 +1523,7 @@ export default function GenbasPage() {
               </div>
             )}
 
-            <form onSubmit={handleImportCsv} className="mt-4 space-y-4">
+            <form onSubmit={handleImportCsv} noValidate className="mt-4 space-y-4">
               <div>
                 <input
                   type="file"
@@ -1524,7 +1560,11 @@ export default function GenbasPage() {
         </div>
       )}
 
-      <ToastSnackbar message={toastMsg} onClose={() => setToastMsg(null)} />
+      <ToastSnackbar
+        message={toastMsg}
+        tone={toastTone}
+        onClose={() => setToastMsg(null)}
+      />
     </div>
   );
 }

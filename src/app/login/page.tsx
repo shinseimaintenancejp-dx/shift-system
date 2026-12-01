@@ -9,10 +9,6 @@ import {
   AlertCircle,
   ArrowRight,
 } from 'lucide-react';
-import {
-  normalizeEmployeeCode,
-  normalizeSystemAccountLoginId,
-} from '@/lib/employee-code';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -24,6 +20,10 @@ export default function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!loginId.trim() || !password) {
+      setError('ログイン名（またはログインID）とパスワードを入力してください。');
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch('/api/auth/login', {
@@ -67,16 +67,22 @@ export default function LoginPage() {
 
         <div className="rounded-2xl border border-slate-200/90 bg-white p-7 shadow-sm">
           {error && (
-            <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm font-medium text-rose-700">
+            <div
+              role="alert"
+              className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm font-medium text-rose-700"
+            >
               <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
               <span>{error}</span>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-5">
+          <form onSubmit={handleSubmit} noValidate className="space-y-5">
             <div>
-              <label className="mb-2 flex items-center gap-2 text-sm font-bold text-slate-700">
-                <span>ログインID（社員番号）</span>
+              <label
+                htmlFor="login-identifier-input"
+                className="mb-2 flex items-center gap-2 text-sm font-bold text-slate-700"
+              >
+                <span>ログイン名 または ログインID</span>
                 <span className="rounded bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-700">
                   必須
                 </span>
@@ -84,6 +90,7 @@ export default function LoginPage() {
               <div className="relative">
                 <User className="pointer-events-none absolute left-3.5 top-3 h-5 w-5 text-slate-400" />
                 <input
+                  id="login-identifier-input"
                   type="text"
                   required
                   autoCorrect="off"
@@ -91,16 +98,13 @@ export default function LoginPage() {
                   spellCheck={false}
                   value={loginId}
                   onChange={(e) => setLoginId(e.target.value)}
-                  onBlur={() => {
-                    const normalized =
-                      normalizeEmployeeCode(loginId) ??
-                      normalizeSystemAccountLoginId(loginId);
-                    if (normalized) setLoginId(normalized);
-                  }}
-                  placeholder="例：01013 または S00001"
-                  className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-11 pr-4 text-base text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 tabular-nums"
+                  placeholder="例：sato / 01013 / S00001"
+                  className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-11 pr-4 text-base text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 />
               </div>
+              <p className="mt-1.5 text-xs font-medium text-slate-500">
+                設定済みのログイン名、社員番号、またはS番号でログインできます。
+              </p>
             </div>
 
             <div>

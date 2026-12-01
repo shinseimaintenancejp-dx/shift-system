@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
-import { ToastSnackbar } from '@/components/ToastSnackbar';
+import { ToastSnackbar, type ToastTone } from '@/components/ToastSnackbar';
 import type { SessionUser } from '@/lib/jwt';
 import {
   canManageShift,
@@ -25,7 +25,11 @@ import {
 } from '@/lib/permissions/engine';
 import {
   EMPLOYEE_CODE_LENGTH,
+  formatInitialCredentialsForCopy,
+  LOGIN_NAME_RULE_HINT,
+  MAX_LOGIN_NAME_LENGTH,
   normalizeEmployeeCode,
+  normalizeLoginName,
   toHalfWidthDigits,
 } from '@/lib/employee-code';
 
@@ -57,6 +61,7 @@ interface EmployeeRecord {
   user: {
     id: string;
     loginId: string;
+    loginName?: string | null;
     role?: string;
     isShiftManager?: boolean;
     shiftLevel?: string;
@@ -84,12 +89,14 @@ export default function EmployeesPage() {
   const [managerFilter, setManagerFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<ToastTone>('success');
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   // Create / Edit Employee Modal
   const [showEmpModal, setShowEmpModal] = useState(false);
   const [editingEmp, setEditingEmp] = useState<EmployeeRecord | null>(null);
   const [employeeCode, setEmployeeCode] = useState('');
+  const [loginName, setLoginName] = useState('');
   const [fullName, setFullName] = useState('');
   const [furigana, setFurigana] = useState('');
   const [gender, setGender] = useState('');
@@ -119,16 +126,24 @@ export default function EmployeesPage() {
   const [leaveStartDate, setLeaveStartDate] = useState('2026-11-16');
   const [leaveEndDate, setLeaveEndDate] = useState('2026-11-30');
   const [leaveReason, setLeaveReason] = useState('一時帰国');
+  const [leaveError, setLeaveError] = useState('');
 
   // CSV Modal
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvText, setCsvText] = useState('');
+  const [csvError, setCsvError] = useState('');
   const [csvImportedAccounts, setCsvImportedAccounts] = useState<
-    { employeeCode: string; fullName: string; initialPassword: string }[]
+    {
+      employeeCode: string;
+      loginName?: string;
+      fullName: string;
+      initialPassword: string;
+    }[]
   >([]);
 
   const toastTimerRef = useRef<number | null>(null);
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: ToastTone = 'success') => {
+    setToastTone(tone);
     setToastMsg(msg);
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
@@ -171,6 +186,7 @@ export default function EmployeesPage() {
   const openCreateModal = () => {
     setEditingEmp(null);
     setEmployeeCode('');
+    setLoginName('');
     setFullName('');
     setFurigana('');
     setGender('');
@@ -195,6 +211,7 @@ export default function EmployeesPage() {
   const openEditModal = (emp: EmployeeRecord) => {
     setEditingEmp(emp);
     setEmployeeCode(emp.employeeCode);
+    setLoginName(emp.user?.loginName || emp.employeeCode);
     setFullName(emp.fullName);
     setFurigana(emp.furigana || '');
     setGender(emp.gender || '');
@@ -245,6 +262,18 @@ export default function EmployeesPage() {
     setFormError('');
 
     if (editingEmp) {
+      if (!fullName.trim()) {
+        setFormError('氏名を入力してください。');
+        return;
+      }
+      const parsedLoginName = normalizeLoginName(loginName, {
+        allowNumericLoginId: editingEmp.employeeCode,
+      });
+      if (parsedLoginName.error) {
+        setFormError(parsedLoginName.error);
+        return;
+      }
+
       const res = await fetch('/api/employees', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -266,6 +295,7 @@ export default function EmployeesPage() {
           notes,
           accountRole,
           canEditSchedule: accountRole === 'LEADER' ? leaderCanEdit : false,
+          loginName: loginName.trim(),
         }),
       });
       const data = await res.json();
@@ -287,6 +317,19 @@ export default function EmployeesPage() {
       }
       setEmployeeCode(normalizedCode);
       setCodeFieldError('');
+
+      if (!fullName.trim()) {
+        setFormError('氏名を入力してください。');
+        return;
+      }
+
+      const parsedLoginName = normalizeLoginName(loginName, {
+        allowNumericLoginId: normalizedCode,
+      });
+      if (parsedLoginName.error) {
+        setFormError(parsedLoginName.error);
+        return;
+      }
 
       const res = await fetch('/api/employees', {
         method: 'POST',
@@ -310,6 +353,7 @@ export default function EmployeesPage() {
           notes,
           accountRole,
           canEditSchedule: accountRole === 'LEADER' ? leaderCanEdit : false,
+          loginName: loginName.trim(),
         }),
       });
       const data = await res.json();
@@ -332,12 +376,25 @@ export default function EmployeesPage() {
     if (res.ok) {
       showToast(`「${emp.fullName}」を削除しました。`);
       loadData();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || 'スタッフの削除に失敗しました。', 'error');
     }
   };
 
   const handleAddLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leaveTargetEmp) return;
+    setLeaveError('');
+
+    if (!leaveStartDate || !leaveEndDate) {
+      setLeaveError('開始日と終了日を選択してください。');
+      return;
+    }
+    if (leaveEndDate < leaveStartDate) {
+      setLeaveError('終了日は開始日以降の日付を指定してください。');
+      return;
+    }
 
     const res = await fetch('/api/employees', {
       method: 'POST',
@@ -352,7 +409,7 @@ export default function EmployeesPage() {
     });
     const data = await res.json();
     if (!res.ok) {
-      alert(data.error || '休職期間の登録に失敗しました。');
+      setLeaveError(data.error || '休職期間の登録に失敗しました。');
       return;
     }
 
@@ -361,9 +418,11 @@ export default function EmployeesPage() {
     );
     loadData();
     setLeaveTargetEmp(null);
+    setLeaveError('');
   };
 
   const handleDeleteLeave = async (leaveId: string) => {
+    setLeaveError('');
     const res = await fetch('/api/employees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -376,6 +435,10 @@ export default function EmployeesPage() {
       showToast('休職期間を削除しました。');
       loadData();
       setLeaveTargetEmp(null);
+      setLeaveError('');
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setLeaveError(data.error || '休職期間の削除に失敗しました。');
     }
   };
 
@@ -385,12 +448,18 @@ export default function EmployeesPage() {
     const reader = new FileReader();
     reader.onload = (ev) => {
       setCsvText(String(ev.target?.result || ''));
+      setCsvError('');
     };
     reader.readAsText(file, 'UTF-8');
   };
 
   const handleImportCsv = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCsvError('');
+    if (!csvText.trim()) {
+      setCsvError('CSVファイルを選択するか、CSVデータを貼り付けてください。');
+      return;
+    }
     const res = await fetch('/api/employees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -401,7 +470,7 @@ export default function EmployeesPage() {
     });
     const data = await res.json();
     if (!res.ok) {
-      alert(data.error || 'CSVインポートに失敗しました。');
+      setCsvError(data.error || 'CSVインポートに失敗しました。');
       return;
     }
 
@@ -440,6 +509,7 @@ export default function EmployeesPage() {
       const q = search.trim().toLowerCase();
       return (
         e.employeeCode.toLowerCase().includes(q) ||
+        (e.user?.loginName || '').toLowerCase().includes(q) ||
         e.fullName.toLowerCase().includes(q) ||
         (e.furigana || '').toLowerCase().includes(q) ||
         (e.address || '').toLowerCase().includes(q) ||
@@ -486,6 +556,7 @@ export default function EmployeesPage() {
               onClick={() => {
                 setCsvImportedAccounts([]);
                 setCsvText('');
+                setCsvError('');
                 setShowCsvModal(true);
               }}
               className="flex items-center gap-1.5 rounded-xl border border-sky-200/80 bg-sky-50/70 px-3.5 py-2 text-sm font-semibold text-sky-700 hover:bg-sky-100/70"
@@ -514,7 +585,7 @@ export default function EmployeesPage() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="社員番号・氏名・フリガナ・マネージャーで検索..."
+                placeholder="社員番号・ログイン名・氏名・フリガナ・マネージャーで検索..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-10 pr-9 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
               {search && (
@@ -710,7 +781,20 @@ export default function EmployeesPage() {
                       className="hover:bg-slate-50 transition-colors"
                     >
                       <td className="px-4 py-3.5 font-extrabold text-slate-800 tabular-nums whitespace-nowrap">
-                        #{emp.employeeCode}
+                        <div>#{emp.employeeCode}</div>
+                        {emp.user?.loginName && (
+                          <div className="mt-1">
+                            {emp.user.loginName !== emp.employeeCode ? (
+                              <span className="rounded border border-indigo-200/80 bg-indigo-50/70 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                                {emp.user.loginName}
+                              </span>
+                            ) : (
+                              <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+                                ログイン名: {emp.user.loginName}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 whitespace-nowrap">
                         {emp.furigana && (
@@ -821,7 +905,11 @@ export default function EmployeesPage() {
                               type="button"
                               onClick={() => {
                                 navigator.clipboard.writeText(
-                                  `ログインID: ${emp.employeeCode} / 初期PW: ${emp.user?.initialPassword}`
+                                  formatInitialCredentialsForCopy({
+                                    loginId: emp.employeeCode,
+                                    loginName: emp.user?.loginName,
+                                    initialPassword: emp.user?.initialPassword,
+                                  })
                                 );
                                 setCopiedCode(emp.employeeCode);
                                 setTimeout(() => setCopiedCode(null), 2000);
@@ -846,7 +934,10 @@ export default function EmployeesPage() {
                         <div className="inline-flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setLeaveTargetEmp(emp)}
+                            onClick={() => {
+                              setLeaveError('');
+                              setLeaveTargetEmp(emp);
+                            }}
                             className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
                           >
                             <CalendarOff className="h-3.5 w-3.5" />
@@ -892,7 +983,7 @@ export default function EmployeesPage() {
               </div>
             )}
 
-            <form onSubmit={handleSaveEmployee} className="mt-5 space-y-4">
+            <form onSubmit={handleSaveEmployee} noValidate className="mt-5 space-y-4">
               <div>
                 <label
                   htmlFor="emp-code-input"
@@ -937,6 +1028,37 @@ export default function EmployeesPage() {
                 >
                   {codeFieldError ||
                     '※5桁の数字が必須です（5桁未満で入力すると先頭に「0」が自動補完されます）。'}
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="emp-login-name-input"
+                  className="mb-1.5 flex items-center gap-2 text-sm font-bold text-slate-700"
+                >
+                  <span>ログイン名</span>
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                    任意
+                  </span>
+                </label>
+                <input
+                  id="emp-login-name-input"
+                  name="loginName"
+                  type="text"
+                  maxLength={MAX_LOGIN_NAME_LENGTH}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={loginName}
+                  onChange={(e) => {
+                    setLoginName(e.target.value);
+                    if (formError) setFormError('');
+                  }}
+                  placeholder="例: nguyen.hoa（空欄時は社員番号と同一）"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-800 focus:border-indigo-500 focus:outline-none"
+                />
+                <p className="mt-1 text-xs font-medium text-slate-500">
+                  ※空欄の場合、デフォルトで社員番号（ログインID）と同じログイン名が設定されます。変更する場合は{LOGIN_NAME_RULE_HINT}。
                 </p>
               </div>
 
@@ -1276,7 +1398,16 @@ export default function EmployeesPage() {
               </div>
             )}
 
-            <form onSubmit={handleAddLeave} className="mt-5 space-y-4">
+            {leaveError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-medium text-rose-700"
+              >
+                {leaveError}
+              </div>
+            )}
+
+            <form onSubmit={handleAddLeave} noValidate className="mt-5 space-y-4">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1.5 flex items-center gap-1.5 text-sm font-bold text-slate-700">
@@ -1329,7 +1460,10 @@ export default function EmployeesPage() {
               <div className="flex justify-end gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={() => setLeaveTargetEmp(null)}
+                  onClick={() => {
+                    setLeaveTargetEmp(null);
+                    setLeaveError('');
+                  }}
                   className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50"
                 >
                   閉じる
@@ -1357,7 +1491,16 @@ export default function EmployeesPage() {
               形式：社員番号（5桁数字・5桁未満は先頭0自動補完）,氏名,区分,マネージャー,ステータス,備考
             </p>
 
-            <form onSubmit={handleImportCsv} className="mt-4 space-y-4">
+            {csvError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-medium text-rose-700"
+              >
+                {csvError}
+              </div>
+            )}
+
+            <form onSubmit={handleImportCsv} noValidate className="mt-4 space-y-4">
               <div>
                 <input
                   type="file"
@@ -1368,7 +1511,10 @@ export default function EmployeesPage() {
                 <textarea
                   rows={6}
                   value={csvText}
-                  onChange={(e) => setCsvText(e.target.value)}
+                  onChange={(e) => {
+                    setCsvText(e.target.value);
+                    if (csvError) setCsvError('');
+                  }}
                   placeholder={`社員番号,氏名,区分,マネージャー,ステータス,備考\n01020,グエン ヴァン A,特定技能,${managerUsers[0]?.name || ''},在籍中,大阪エリア\n21,チャン ティ B,技能実習生,,在籍中,※00021へ自動補完`}
                   className="w-full rounded-xl border border-slate-300 p-3 font-mono text-sm text-slate-900"
                 />
@@ -1383,14 +1529,38 @@ export default function EmployeesPage() {
                     {csvImportedAccounts.map((acc) => (
                       <div
                         key={acc.employeeCode}
-                        className="flex justify-between border-b border-emerald-200/60 pb-1 text-emerald-800"
+                        className="flex items-center justify-between gap-2 border-b border-emerald-200/60 pb-1 text-emerald-800"
                       >
                         <span>
                           {acc.fullName} (ID: {acc.employeeCode})
                         </span>
-                        <span className="font-bold">
-                          PW: {acc.initialPassword}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold">
+                            PW: {acc.initialPassword}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(
+                                formatInitialCredentialsForCopy({
+                                  loginId: acc.employeeCode,
+                                  loginName: acc.loginName ?? acc.employeeCode,
+                                  initialPassword: acc.initialPassword,
+                                })
+                              );
+                              setCopiedCode(acc.employeeCode);
+                              setTimeout(() => setCopiedCode(null), 2000);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-50"
+                          >
+                            {copiedCode === acc.employeeCode ? (
+                              <Check className="h-3 w-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>コピー</span>
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1417,7 +1587,11 @@ export default function EmployeesPage() {
         </div>
       )}
 
-      <ToastSnackbar message={toastMsg} onClose={() => setToastMsg(null)} />
+      <ToastSnackbar
+        message={toastMsg}
+        tone={toastTone}
+        onClose={() => setToastMsg(null)}
+      />
     </div>
   );
 }

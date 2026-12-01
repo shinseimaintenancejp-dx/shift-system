@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import {
+  assertLoginNameAvailable,
   canManageShift,
   generateInitialPassword,
   getCurrentUser,
@@ -11,7 +12,11 @@ import {
   resolveModularStateFromDbUser,
 } from '@/lib/permissions/registry';
 import { parseCsvRows } from '@/lib/csv-utils';
-import { normalizeEmployeeCode } from '@/lib/employee-code';
+import {
+  normalizeEmployeeCode,
+  normalizeLoginName,
+  normalizeLoginNameKey,
+} from '@/lib/employee-code';
 
 async function getActiveManagerUsers() {
   return prisma.user.findMany({
@@ -74,6 +79,7 @@ export async function GET() {
       user: {
         id: emp.user.id,
         loginId: emp.user.loginId,
+        loginName: emp.user.loginName ?? null,
         role: emp.user.role,
         systemRole: modular.systemRole,
         isShiftManager: modular.isShiftManager,
@@ -121,6 +127,7 @@ export async function POST(req: Request) {
       notes?: string;
       accountRole?: 'VIEWER' | 'LEADER';
       canEditSchedule?: boolean;
+      loginName?: string | null;
       // For leave
       employeeId?: string;
       leaveId?: string;
@@ -232,6 +239,7 @@ export async function POST(req: Request) {
 
       const createdAccounts: {
         employeeCode: string;
+        loginName: string;
         fullName: string;
         initialPassword: string;
       }[] = [];
@@ -413,6 +421,8 @@ export async function POST(req: Request) {
               await tx.user.create({
                 data: {
                   loginId: employeeCode,
+                  loginName: employeeCode,
+                  loginNameKey: normalizeLoginNameKey(employeeCode),
                   passwordHash: passHash,
                   initialPassword: initPass,
                   name: fullName,
@@ -446,6 +456,7 @@ export async function POST(req: Request) {
 
           createdAccounts.push({
             employeeCode,
+            loginName: employeeCode,
             fullName,
             initialPassword: initPass,
           });
@@ -535,6 +546,30 @@ export async function POST(req: Request) {
       );
     }
 
+    const parsedEmpLoginName = normalizeLoginName(body.loginName, {
+      allowNumericLoginId: employeeCode,
+    });
+    if (parsedEmpLoginName.error) {
+      return NextResponse.json(
+        { error: parsedEmpLoginName.error },
+        { status: 400 }
+      );
+    }
+    const resolvedEmpLoginName = parsedEmpLoginName.loginName ?? employeeCode;
+    const resolvedEmpLoginNameKey =
+      parsedEmpLoginName.loginNameKey ?? normalizeLoginNameKey(employeeCode);
+
+    const empLoginNameConflict = await assertLoginNameAvailable(
+      prisma,
+      resolvedEmpLoginNameKey
+    );
+    if (empLoginNameConflict) {
+      return NextResponse.json(
+        { error: empLoginNameConflict },
+        { status: 400 }
+      );
+    }
+
     const maxOrder = await prisma.employee.aggregate({
       _max: { displayOrder: true },
     });
@@ -543,6 +578,16 @@ export async function POST(req: Request) {
     const passwordHash = await bcrypt.hash(initPass, 10);
 
     const result = await prisma.$transaction(async (tx) => {
+      if (resolvedEmpLoginNameKey) {
+        const conflict = await assertLoginNameAvailable(
+          tx,
+          resolvedEmpLoginNameKey
+        );
+        if (conflict) {
+          return { conflict, emp: null, usr: null };
+        }
+      }
+
       const emp = await tx.employee.create({
         data: {
           employeeCode,
@@ -577,6 +622,8 @@ export async function POST(req: Request) {
       const usr = await tx.user.create({
         data: {
           loginId: employeeCode,
+          loginName: resolvedEmpLoginName,
+          loginNameKey: resolvedEmpLoginNameKey,
           passwordHash,
           initialPassword: initPass,
           name: fullName,
@@ -606,8 +653,19 @@ export async function POST(req: Request) {
         },
       });
 
-      return { emp, usr };
+      return { conflict: null as string | null, emp, usr };
     });
+
+    if (result.conflict || !result.emp || !result.usr) {
+      return NextResponse.json(
+        {
+          error:
+            result.conflict ??
+            '指定されたログイン名は既に他のアカウントで使用されています。',
+        },
+        { status: 400 }
+      );
+    }
 
     return NextResponse.json({
       employee: {
@@ -615,6 +673,7 @@ export async function POST(req: Request) {
         user: {
           id: result.usr.id,
           loginId: result.usr.loginId,
+          loginName: result.usr.loginName ?? null,
           initialPassword: result.usr.initialPassword,
           mustChangePassword: result.usr.mustChangePassword,
           canEditSchedule: result.usr.canEditSchedule,
@@ -624,6 +683,7 @@ export async function POST(req: Request) {
       },
       generatedCredentials: {
         loginId: result.usr.loginId,
+        loginName: result.usr.loginName ?? null,
         initialPassword: result.usr.initialPassword,
       },
     });
@@ -664,6 +724,7 @@ export async function PATCH(req: Request) {
       notes?: string;
       accountRole?: 'VIEWER' | 'LEADER';
       canEditSchedule?: boolean;
+      loginName?: string | null;
     };
 
     if (!body.id) {
@@ -701,105 +762,179 @@ export async function PATCH(req: Request) {
       }
     }
 
-    const updated = await prisma.employee.update({
-      where: { id: body.id },
-      data: {
-        fullName: body.fullName?.trim(),
-        furigana: body.furigana?.trim(),
-        gender: body.gender?.trim(),
-        birthDate: body.birthDate?.trim(),
-        postalCode: body.postalCode?.trim(),
-        address: body.address?.trim(),
-        phone: body.phone?.trim(),
-        mobilePhone: body.mobilePhone?.trim(),
-        category:
-          body.category === 'TOKUTEI' || body.category === 'TRAINEE'
-            ? body.category
-            : undefined,
-        ...(patchManagerUserId !== undefined
-          ? { managerUserId: patchManagerUserId }
-          : {}),
-        ...(patchManagerName !== undefined
-          ? { managerName: patchManagerName }
-          : {}),
-        status: body.status,
-        hireDate: body.hireDate?.trim(),
-        notes: body.notes?.trim(),
-      },
-    });
-
-    if (
+    const existingLinkedUser =
+      body.loginName !== undefined ||
       body.fullName ||
       body.status ||
       body.accountRole ||
       typeof body.canEditSchedule === 'boolean'
-    ) {
-      const linkedUser = await prisma.user.findUnique({
-        where: { employeeId: updated.id },
-        include: { modulePermissions: true },
-      });
-      if (linkedUser) {
-        const curModular = resolveModularStateFromDbUser(linkedUser);
-        const nextIsManager =
-          body.accountRole === 'LEADER'
-            ? true
-            : body.accountRole === 'VIEWER'
-              ? false
-              : curModular.isShiftManager;
-        const nextShiftLevel =
-          body.accountRole === 'VIEWER'
-            ? 'VIEW_SELF'
-            : typeof body.canEditSchedule === 'boolean'
-              ? body.canEditSchedule
-                ? 'EDIT'
-                : 'VIEW_SELF'
-              : curModular.permissions.shift;
-        const syncedLegacy = deriveLegacyFieldsFromModular({
-          systemRole: curModular.systemRole,
-          shift: nextShiftLevel,
-          portal: curModular.permissions.portal,
-          isShiftManager: nextIsManager,
-        });
+        ? await prisma.user.findUnique({
+            where: { employeeId: body.id },
+            include: { modulePermissions: true },
+          })
+        : null;
 
-        await prisma.$transaction(async (tx) => {
-          await tx.user.update({
-            where: { id: linkedUser.id },
-            data: {
-              ...(body.fullName ? { name: body.fullName.trim() } : {}),
-              ...(body.status
-                ? { isActive: body.status !== 'RESIGNED' }
-                : {}),
-              isShiftManager: nextIsManager,
-              role: syncedLegacy.role,
-              canEditSchedule: syncedLegacy.canEditSchedule,
-            },
-          });
-          await tx.userModulePermission.upsert({
-            where: {
-              userId_moduleKey: { userId: linkedUser.id, moduleKey: 'shift' },
-            },
-            update: { level: nextShiftLevel },
-            create: {
-              userId: linkedUser.id,
-              moduleKey: 'shift',
-              level: nextShiftLevel,
-              metaJson: '{}',
-            },
-          });
-          if (!nextIsManager) {
-            await tx.employee.updateMany({
-              where: { managerUserId: linkedUser.id },
-              data: { managerUserId: null, managerName: '' },
-            });
-          } else if (body.fullName && body.fullName.trim() !== linkedUser.name) {
-            await tx.employee.updateMany({
-              where: { managerUserId: linkedUser.id },
-              data: { managerName: body.fullName.trim() },
-            });
-          }
-        });
+    let patchLoginName:
+      | { loginName: string | null; loginNameKey: string | null }
+      | undefined = undefined;
+    if (body.loginName !== undefined) {
+      const parsedLoginName = normalizeLoginName(body.loginName, {
+        allowNumericLoginId: existingLinkedUser?.loginId ?? null,
+      });
+      if (parsedLoginName.error) {
+        return NextResponse.json(
+          { error: parsedLoginName.error },
+          { status: 400 }
+        );
+      }
+      if (existingLinkedUser) {
+        const resolvedLoginName =
+          parsedLoginName.loginName ?? existingLinkedUser.loginId;
+        const resolvedLoginNameKey =
+          parsedLoginName.loginNameKey ??
+          normalizeLoginNameKey(existingLinkedUser.loginId);
+        const conflict = await assertLoginNameAvailable(
+          prisma,
+          resolvedLoginNameKey,
+          existingLinkedUser.id
+        );
+        if (conflict) {
+          return NextResponse.json({ error: conflict }, { status: 400 });
+        }
+        patchLoginName = {
+          loginName: resolvedLoginName,
+          loginNameKey: resolvedLoginNameKey,
+        };
+      } else {
+        patchLoginName = {
+          loginName: parsedLoginName.loginName,
+          loginNameKey: parsedLoginName.loginNameKey,
+        };
       }
     }
+
+    const employeeUpdateData = {
+      fullName: body.fullName?.trim(),
+      furigana: body.furigana?.trim(),
+      gender: body.gender?.trim(),
+      birthDate: body.birthDate?.trim(),
+      postalCode: body.postalCode?.trim(),
+      address: body.address?.trim(),
+      phone: body.phone?.trim(),
+      mobilePhone: body.mobilePhone?.trim(),
+      category:
+        body.category === 'TOKUTEI' || body.category === 'TRAINEE'
+          ? body.category
+          : undefined,
+      ...(patchManagerUserId !== undefined
+        ? { managerUserId: patchManagerUserId }
+        : {}),
+      ...(patchManagerName !== undefined
+        ? { managerName: patchManagerName }
+        : {}),
+      status: body.status,
+      hireDate: body.hireDate?.trim(),
+      notes: body.notes?.trim(),
+    };
+
+    if (existingLinkedUser) {
+      const linkedUser = existingLinkedUser;
+      const curModular = resolveModularStateFromDbUser(linkedUser);
+      const nextIsManager =
+        body.accountRole === 'LEADER'
+          ? true
+          : body.accountRole === 'VIEWER'
+            ? false
+            : curModular.isShiftManager;
+      const nextShiftLevel =
+        body.accountRole === 'VIEWER'
+          ? 'VIEW_SELF'
+          : typeof body.canEditSchedule === 'boolean'
+            ? body.canEditSchedule
+              ? 'EDIT'
+              : 'VIEW_SELF'
+            : curModular.permissions.shift;
+      const syncedLegacy = deriveLegacyFieldsFromModular({
+        systemRole: curModular.systemRole,
+        shift: nextShiftLevel,
+        portal: curModular.permissions.portal,
+        isShiftManager: nextIsManager,
+      });
+
+      const txPatchResult = await prisma.$transaction(async (tx) => {
+        if (patchLoginName?.loginNameKey) {
+          const conflict = await assertLoginNameAvailable(
+            tx,
+            patchLoginName.loginNameKey,
+            linkedUser.id
+          );
+          if (conflict) {
+            return { conflict, updated: null };
+          }
+        }
+
+        const empUpdated = await tx.employee.update({
+          where: { id: body.id },
+          data: employeeUpdateData,
+        });
+
+        await tx.user.update({
+          where: { id: linkedUser.id },
+          data: {
+            ...(body.fullName ? { name: body.fullName.trim() } : {}),
+            ...(body.status
+              ? { isActive: body.status !== 'RESIGNED' }
+              : {}),
+            ...(patchLoginName ?? {}),
+            isShiftManager: nextIsManager,
+            role: syncedLegacy.role,
+            canEditSchedule: syncedLegacy.canEditSchedule,
+          },
+        });
+        await tx.userModulePermission.upsert({
+          where: {
+            userId_moduleKey: { userId: linkedUser.id, moduleKey: 'shift' },
+          },
+          update: { level: nextShiftLevel },
+          create: {
+            userId: linkedUser.id,
+            moduleKey: 'shift',
+            level: nextShiftLevel,
+            metaJson: '{}',
+          },
+        });
+        if (!nextIsManager) {
+          await tx.employee.updateMany({
+            where: { managerUserId: linkedUser.id },
+            data: { managerUserId: null, managerName: '' },
+          });
+        } else if (body.fullName && body.fullName.trim() !== linkedUser.name) {
+          await tx.employee.updateMany({
+            where: { managerUserId: linkedUser.id },
+            data: { managerName: body.fullName.trim() },
+          });
+        }
+        return { conflict: null as string | null, updated: empUpdated };
+      });
+
+      if (txPatchResult.conflict || !txPatchResult.updated) {
+        return NextResponse.json(
+          {
+            error:
+              txPatchResult.conflict ??
+              '指定されたログイン名は既に他のアカウントで使用されています。',
+          },
+          { status: 400 }
+        );
+      }
+
+      return NextResponse.json({ employee: txPatchResult.updated });
+    }
+
+    const updated = await prisma.employee.update({
+      where: { id: body.id },
+      data: employeeUpdateData,
+    });
 
     return NextResponse.json({ employee: updated });
   } catch (err) {

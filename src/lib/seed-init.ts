@@ -1,7 +1,11 @@
 import bcrypt from 'bcryptjs';
 import { prisma, ensureWalMode } from './prisma';
 import { DEFAULT_OVERTIME_RULES } from './overtime-engine';
-import { EMPLOYEE_CODE_LENGTH, normalizeEmployeeCode } from './employee-code';
+import {
+  EMPLOYEE_CODE_LENGTH,
+  normalizeEmployeeCode,
+  normalizeLoginNameKey,
+} from './employee-code';
 import { syncJapaneseHolidaysToDb } from './japanese-holidays';
 import {
   DEFAULT_OFFICE_FACILITIES,
@@ -11,12 +15,14 @@ import { resolveModularStateFromDbUser } from './permissions/registry';
 
 let initPromise: Promise<void> | null = null;
 let normalizeCodesPromise: Promise<void> | null = null;
+let employeeLoginNamePromise: Promise<void> | null = null;
 let officeInitPromise: Promise<void> | null = null;
 let modularRbacPromise: Promise<void> | null = null;
 
 const OFFICE_SCHEDULE_INIT_KEY = 'office_schedule_init_v1';
 const OFFICE_ADMIN_DEFAULT_HIDE_KEY = 'office_admin_default_hide_v1';
 const MODULAR_RBAC_INIT_KEY = 'rbac_modular_v1';
+const EMPLOYEE_DEFAULT_LOGIN_NAME_KEY = 'employee_default_login_name_v1';
 
 /**
  * Idempotently migrates all existing User accounts from the legacy 5-Actor model
@@ -325,7 +331,7 @@ export async function ensureEmployeeCodesNormalized(): Promise<void> {
             where: {
               OR: [{ employeeId: emp.id }, { loginId: emp.employeeCode }],
             },
-            select: { id: true, loginId: true },
+            select: { id: true, loginId: true, loginName: true },
           });
 
           if (linkedUser && linkedUser.loginId !== padded) {
@@ -334,9 +340,20 @@ export async function ensureEmployeeCodesNormalized(): Promise<void> {
               select: { id: true },
             });
             if (!userCollision || userCollision.id === linkedUser.id) {
+              const shouldSyncLoginName =
+                !linkedUser.loginName ||
+                linkedUser.loginName === emp.employeeCode;
               await tx.user.update({
                 where: { id: linkedUser.id },
-                data: { loginId: padded },
+                data: {
+                  loginId: padded,
+                  ...(shouldSyncLoginName
+                    ? {
+                        loginName: padded,
+                        loginNameKey: normalizeLoginNameKey(padded),
+                      }
+                    : {}),
+                },
               });
             }
           }
@@ -349,6 +366,98 @@ export async function ensureEmployeeCodesNormalized(): Promise<void> {
   })();
 
   return normalizeCodesPromise;
+}
+
+/**
+ * Idempotently sets default `loginName` equal to `loginId` (`employeeCode`)
+ * for all Trainee / Tokutei employee user accounts (`employeeId !== null`)
+ * whose `loginName` is currently blank/null.
+ */
+export async function ensureEmployeeDefaultLoginNames(): Promise<void> {
+  if (employeeLoginNamePromise) {
+    return employeeLoginNamePromise;
+  }
+
+  employeeLoginNamePromise = (async () => {
+    try {
+      await ensureWalMode();
+
+      const existingMeta = await prisma.systemConfig.findUnique({
+        where: { key: EMPLOYEE_DEFAULT_LOGIN_NAME_KEY },
+      });
+
+      const missingUsers = await prisma.user.findMany({
+        where: {
+          employeeId: { not: null },
+          OR: [{ loginName: null }, { loginName: '' }],
+        },
+        select: { id: true, loginId: true },
+      });
+
+      if (existingMeta && missingUsers.length === 0) {
+        return;
+      }
+
+      await prisma.$transaction(async (tx) => {
+        const existingKeys = await tx.user.findMany({
+          where: { loginNameKey: { not: null } },
+          select: { id: true, loginNameKey: true },
+        });
+        const keyOwnerMap = new Map<string, string>();
+        for (const row of existingKeys) {
+          if (row.loginNameKey) {
+            keyOwnerMap.set(row.loginNameKey, row.id);
+          }
+        }
+
+        let updatedCount = 0;
+        for (const u of missingUsers) {
+          const defaultName = u.loginId.trim();
+          const defaultKey = normalizeLoginNameKey(defaultName);
+          if (!defaultKey) continue;
+
+          const ownerId = keyOwnerMap.get(defaultKey);
+          if (ownerId && ownerId !== u.id) {
+            continue;
+          }
+
+          await tx.user.update({
+            where: { id: u.id },
+            data: {
+              loginName: defaultName,
+              loginNameKey: defaultKey,
+            },
+          });
+          keyOwnerMap.set(defaultKey, u.id);
+          updatedCount++;
+        }
+
+        await tx.systemConfig.upsert({
+          where: { key: EMPLOYEE_DEFAULT_LOGIN_NAME_KEY },
+          update: {
+            valueJson: JSON.stringify({
+              appliedAt: new Date().toISOString(),
+              updatedCount,
+              version: 1,
+            }),
+          },
+          create: {
+            key: EMPLOYEE_DEFAULT_LOGIN_NAME_KEY,
+            valueJson: JSON.stringify({
+              appliedAt: new Date().toISOString(),
+              updatedCount,
+              version: 1,
+            }),
+          },
+        });
+      });
+    } catch (err) {
+      employeeLoginNamePromise = null;
+      console.error('Employee default loginName backfill error:', err);
+    }
+  })();
+
+  return employeeLoginNamePromise;
 }
 
 /**
@@ -378,6 +487,7 @@ export async function ensureDatabaseSeeded(): Promise<void> {
       const userCount = await prisma.user.count();
       if (userCount > 0) {
         await ensureEmployeeCodesNormalized();
+        await ensureEmployeeDefaultLoginNames();
         await ensureOfficeScheduleInitialized();
         await ensureModularRbacMigrated();
         await syncJapaneseHolidaysToDb(false);
@@ -411,6 +521,7 @@ export async function ensureDatabaseSeeded(): Promise<void> {
         },
       });
 
+      await ensureEmployeeDefaultLoginNames();
       await ensureOfficeScheduleInitialized();
       await ensureModularRbacMigrated();
       await syncJapaneseHolidaysToDb(false);

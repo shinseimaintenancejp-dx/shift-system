@@ -364,7 +364,7 @@ export function QuickEventModal({
       mobileSheet={isMobile}
       maxWidthClass="w-[min(94vw,35rem)]"
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
         {error && (
           <div
             role="alert"
@@ -906,6 +906,14 @@ export function DetailedEventModal({
       setError('登録する日付を1日以上選択してください。');
       return;
     }
+    if (
+      datePayload.dateMode === 'SPAN' &&
+      draft.endDate &&
+      draft.endDate < draft.date
+    ) {
+      setError('終了日は開始日以降の日付を指定してください。');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -965,7 +973,7 @@ export function DetailedEventModal({
       lightDismiss={false}
       maxWidthClass="w-[min(96vw,54rem)]"
     >
-      <form onSubmit={handleSubmit} className="space-y-5">
+      <form onSubmit={handleSubmit} noValidate className="space-y-5">
         {error && (
           <div
             role="alert"
@@ -1851,6 +1859,7 @@ export function EventDetailModal({
     null | 'DELETE_SINGLE' | 'DELETE_SERIES' | 'LEAVE'
   >(null);
   const [processing, setProcessing] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   if (!event) return null;
 
@@ -1868,6 +1877,7 @@ export function EventDetailModal({
 
   const executeAction = async () => {
     if (!confirmMode) return;
+    setActionError('');
     setProcessing(true);
     try {
       const scope =
@@ -1882,10 +1892,11 @@ export function EventDetailModal({
       );
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || '操作に失敗しました。');
+        setActionError(data.error || '操作に失敗しました。');
         return;
       }
       setConfirmMode(null);
+      setActionError('');
       onClose();
       onDeletedOrLeft(
         scope === 'LEAVE'
@@ -2026,7 +2037,10 @@ export function EventDetailModal({
               {event.canLeave && (
                 <button
                   type="button"
-                  onClick={() => setConfirmMode('LEAVE')}
+                  onClick={() => {
+                    setActionError('');
+                    setConfirmMode('LEAVE');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-sm font-bold text-amber-800 hover:border-amber-300 hover:bg-amber-100/80 transition-colors"
                 >
                   <LogOut className="h-4 w-4" />
@@ -2037,7 +2051,10 @@ export function EventDetailModal({
               {event.canEdit && (
                 <button
                   type="button"
-                  onClick={() => setConfirmMode('DELETE_SINGLE')}
+                  onClick={() => {
+                    setActionError('');
+                    setConfirmMode('DELETE_SINGLE');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/90 px-4 py-2.5 text-sm font-bold text-rose-700 hover:border-rose-300 hover:bg-rose-100/80 transition-colors"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -2048,7 +2065,10 @@ export function EventDetailModal({
               {event.canEdit && event.seriesGroupId && (
                 <button
                   type="button"
-                  onClick={() => setConfirmMode('DELETE_SERIES')}
+                  onClick={() => {
+                    setActionError('');
+                    setConfirmMode('DELETE_SERIES');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2.5 text-sm font-bold text-rose-700 hover:bg-rose-50 transition-colors"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -2070,7 +2090,10 @@ export function EventDetailModal({
 
       <ConfirmDialog
         open={Boolean(confirmMode)}
-        onClose={() => setConfirmMode(null)}
+        onClose={() => {
+          setConfirmMode(null);
+          setActionError('');
+        }}
         title={
           confirmMode === 'LEAVE'
             ? '予定からの参加解除'
@@ -2092,7 +2115,10 @@ export function EventDetailModal({
               type="button"
               autoFocus
               disabled={processing}
-              onClick={() => setConfirmMode(null)}
+              onClick={() => {
+                setConfirmMode(null);
+                setActionError('');
+              }}
               className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
             >
               キャンセル
@@ -2116,15 +2142,25 @@ export function EventDetailModal({
           </>
         }
       >
-        <p className="text-sm text-slate-700 leading-relaxed">
-          {confirmMode === 'LEAVE'
-            ? 'この共有予定から自分の名前のみを外します（他の参加者のスケジュールには予定が残ります）。よろしいですか？'
-            : confirmMode === 'DELETE_SERIES'
-              ? '同時に一括登録された他の日付の予定もすべて削除します。よろしいですか？'
-              : `予定「${
-                  event.title || event.labelName || '予定'
-                }」を削除しますか？（複数参加者の予定は全員の画面から削除されます）`}
-        </p>
+        <div className="space-y-3">
+          {actionError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-semibold text-rose-700"
+            >
+              {actionError}
+            </div>
+          )}
+          <p className="text-sm text-slate-700 leading-relaxed">
+            {confirmMode === 'LEAVE'
+              ? 'この共有予定から自分の名前のみを外します（他の参加者のスケジュールには予定が残ります）。よろしいですか？'
+              : confirmMode === 'DELETE_SERIES'
+                ? '同時に一括登録された他の日付の予定もすべて削除します。よろしいですか？'
+                : `予定「${
+                    event.title || event.labelName || '予定'
+                  }」を削除しますか？（複数参加者の予定は全員の画面から削除されます）`}
+          </p>
+        </div>
       </ConfirmDialog>
     </>
   );

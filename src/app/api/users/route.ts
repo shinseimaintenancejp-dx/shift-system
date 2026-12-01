@@ -4,9 +4,12 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import {
   formatSystemAccountLoginId,
+  normalizeLoginName,
+  normalizeLoginNameKey,
   parseSystemAccountSeq,
 } from '@/lib/employee-code';
 import {
+  assertLoginNameAvailable,
   canActorManageTargetAccount,
   canManageUsers,
   generateInitialPassword,
@@ -76,6 +79,7 @@ function formatUserResponseRow(
   u: {
     id: string;
     loginId: string;
+    loginName?: string | null;
     name: string;
     role: string;
     systemRole: string;
@@ -134,6 +138,7 @@ function formatUserResponseRow(
   return {
     id: u.id,
     loginId: u.loginId,
+    loginName: u.loginName ?? null,
     name: u.name,
     systemRole: modular.systemRole,
     isShiftManager: modular.isShiftManager,
@@ -213,6 +218,7 @@ export async function POST(req: Request) {
 
     const body = (await req.json()) as {
       name?: string;
+      loginName?: string;
       presetKey?: string;
       systemRole?: string;
       shiftLevel?: string;
@@ -232,6 +238,21 @@ export async function POST(req: Request) {
         { error: '氏名・表示名を入力してください。' },
         { status: 400 }
       );
+    }
+
+    const parsedLoginName = normalizeLoginName(body.loginName);
+    if (parsedLoginName.error) {
+      return NextResponse.json(
+        { error: parsedLoginName.error },
+        { status: 400 }
+      );
+    }
+    const loginNameConflict = await assertLoginNameAvailable(
+      prisma,
+      parsedLoginName.loginNameKey
+    );
+    if (loginNameConflict) {
+      return NextResponse.json({ error: loginNameConflict }, { status: 400 });
     }
 
     const matchedPreset = body.presetKey
@@ -332,6 +353,15 @@ export async function POST(req: Request) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const result = await prisma.$transaction(async (tx) => {
+          if (parsedLoginName.loginNameKey) {
+            const conflict = await assertLoginNameAvailable(
+              tx,
+              parsedLoginName.loginNameKey
+            );
+            if (conflict) {
+              return { conflict, created: null, followingLoginId: '' };
+            }
+          }
           const { nextSeq, nextLoginId } = await computeNextSystemAccountSeq(
             tx
           );
@@ -353,6 +383,8 @@ export async function POST(req: Request) {
           const created = await tx.user.create({
             data: {
               loginId: nextLoginId,
+              loginName: parsedLoginName.loginName,
+              loginNameKey: parsedLoginName.loginNameKey,
               name,
               systemRole,
               isShiftManager,
@@ -385,10 +417,22 @@ export async function POST(req: Request) {
           });
 
           return {
+            conflict: null as string | null,
             created,
             followingLoginId: formatSystemAccountLoginId(nextSeq + 1),
           };
         });
+
+        if (result.conflict || !result.created) {
+          return NextResponse.json(
+            {
+              error:
+                result.conflict ??
+                '指定されたログイン名は既に他のアカウントで使用されています。',
+            },
+            { status: 400 }
+          );
+        }
 
         createdFullUser = result.created;
         nextAvailableLoginId = result.followingLoginId;
@@ -396,10 +440,23 @@ export async function POST(req: Request) {
       } catch (txErr) {
         if (
           txErr instanceof Prisma.PrismaClientKnownRequestError &&
-          txErr.code === 'P2002' &&
-          attempt < 2
+          txErr.code === 'P2002'
         ) {
-          continue;
+          const targets = Array.isArray(txErr.meta?.target)
+            ? txErr.meta.target.map(String)
+            : [String(txErr.meta?.target || '')];
+          if (targets.some((t) => t.includes('loginNameKey'))) {
+            return NextResponse.json(
+              {
+                error:
+                  '指定されたログイン名は既に他のアカウントで使用されています。',
+              },
+              { status: 400 }
+            );
+          }
+          if (attempt < 2) {
+            continue;
+          }
         }
         throw txErr;
       }
@@ -438,6 +495,7 @@ export async function PATCH(req: Request) {
     const body = (await req.json()) as {
       id?: string;
       name?: string;
+      loginName?: string | null;
       presetKey?: string;
       systemRole?: string;
       shiftLevel?: string;
@@ -488,6 +546,42 @@ export async function PATCH(req: Request) {
         },
         { status: 403 }
       );
+    }
+
+    let loginNamePatch:
+      | { loginName: string | null; loginNameKey: string | null }
+      | undefined = undefined;
+    if (body.loginName !== undefined) {
+      const parsedLoginName = normalizeLoginName(body.loginName, {
+        allowNumericLoginId: target.employeeId ? target.loginId : null,
+      });
+      if (parsedLoginName.error) {
+        return NextResponse.json(
+          { error: parsedLoginName.error },
+          { status: 400 }
+        );
+      }
+      const resolvedLoginName =
+        target.employeeId !== null && parsedLoginName.loginName === null
+          ? target.loginId
+          : parsedLoginName.loginName;
+      const resolvedLoginNameKey =
+        target.employeeId !== null && parsedLoginName.loginNameKey === null
+          ? normalizeLoginNameKey(target.loginId)
+          : parsedLoginName.loginNameKey;
+
+      const loginNameConflict = await assertLoginNameAvailable(
+        prisma,
+        resolvedLoginNameKey,
+        target.id
+      );
+      if (loginNameConflict) {
+        return NextResponse.json({ error: loginNameConflict }, { status: 400 });
+      }
+      loginNamePatch = {
+        loginName: resolvedLoginName,
+        loginNameKey: resolvedLoginNameKey,
+      };
     }
 
     const matchedPreset = body.presetKey
@@ -632,7 +726,18 @@ export async function PATCH(req: Request) {
       passwordPatch.mustChangePassword = true;
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const txResult = await prisma.$transaction(async (tx) => {
+      if (loginNamePatch?.loginNameKey) {
+        const conflict = await assertLoginNameAvailable(
+          tx,
+          loginNamePatch.loginNameKey,
+          target.id
+        );
+        if (conflict) {
+          return { conflict, usr: null };
+        }
+      }
+
       await tx.userModulePermission.upsert({
         where: {
           userId_moduleKey: { userId: target.id, moduleKey: 'shift' },
@@ -668,6 +773,7 @@ export async function PATCH(req: Request) {
           ...(typeof body.name === 'string' && body.name.trim()
             ? { name: body.name.trim() }
             : {}),
+          ...(loginNamePatch ?? {}),
           systemRole: nextSystemRole,
           isShiftManager: nextIsShiftManager,
           role: syncedLegacy.role,
@@ -706,11 +812,22 @@ export async function PATCH(req: Request) {
         });
       }
 
-      return usr;
+      return { conflict: null as string | null, usr };
     });
 
+    if (txResult.conflict || !txResult.usr) {
+      return NextResponse.json(
+        {
+          error:
+            txResult.conflict ??
+            '指定されたログイン名は既に他のアカウントで使用されています。',
+        },
+        { status: 400 }
+      );
+    }
+
     return NextResponse.json({
-      user: formatUserResponseRow(updated, currentUser),
+      user: formatUserResponseRow(txResult.usr, currentUser),
     });
   } catch (err) {
     console.error('Update user error:', err);

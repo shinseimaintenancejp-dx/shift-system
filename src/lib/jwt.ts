@@ -14,6 +14,7 @@ export type UserRole = LegacyUserRole;
 export interface SessionUser {
   id: string;
   loginId: string;
+  loginName?: string | null;
   name: string;
   role: UserRole;
   systemRole?: SystemRole;
@@ -37,6 +38,7 @@ export async function createSessionToken(user: SessionUser): Promise<string> {
   return new SignJWT({
     id: user.id,
     loginId: user.loginId,
+    loginName: user.loginName ?? null,
     name: user.name,
     role: user.role,
     systemRole: user.systemRole || 'USER',
@@ -62,6 +64,7 @@ export async function verifySessionToken(
     return {
       id: String(payload.id),
       loginId: String(payload.loginId),
+      loginName: payload.loginName ? String(payload.loginName) : null,
       name: String(payload.name),
       role: (payload.role as UserRole) || 'VIEWER',
       systemRole: (payload.systemRole as SystemRole) || undefined,

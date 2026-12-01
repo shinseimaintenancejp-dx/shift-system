@@ -37,8 +37,16 @@ export default function ChangePasswordPage() {
     e.preventDefault();
     setError('');
 
+    if (!newPassword) {
+      setError('新しいパスワードを入力してください。');
+      return;
+    }
     if (newPassword.length < 6) {
       setError('パスワードは6文字以上で入力してください。');
+      return;
+    }
+    if (!confirmPassword) {
+      setError('確認用パスワードを入力してください。');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -85,8 +93,12 @@ export default function ChangePasswordPage() {
               パスワード変更
             </h1>
             {user && (
-              <p className="text-sm text-slate-500">
-                {user.name}（ID: {user.loginId}）
+              <p className="text-sm text-slate-500 tabular-nums">
+                {user.name}（
+                {user.loginName && user.loginName !== user.loginId
+                  ? `ログイン名: ${user.loginName} ／ ログインID: ${user.loginId}`
+                  : `ログインID（ログイン名）: ${user.loginId}`}
+                ）
               </p>
             )}
           </div>
@@ -102,7 +114,10 @@ export default function ChangePasswordPage() {
         )}
 
         {error && (
-          <div className="mb-5 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm font-medium text-rose-700">
+          <div
+            role="alert"
+            className="mb-5 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm font-medium text-rose-700"
+          >
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
             <span>{error}</span>
           </div>
@@ -115,7 +130,7 @@ export default function ChangePasswordPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} noValidate className="space-y-5">
           <div>
             <label className="mb-2 flex items-center gap-2 text-sm font-bold text-slate-700">
               <span>新しいパスワード（6文字以上）</span>

@@ -10,6 +10,8 @@ datasource db {
 model User {
   id                   String                 @id @default(cuid())
   loginId              String                 @unique
+  loginName            String?
+  loginNameKey         String?
   passwordHash         String
   initialPassword      String?
   name                 String
@@ -34,6 +36,8 @@ model User {
   officeAttendances    OfficeEventAttendee[]  @relation("UserOfficeAttendances")
   createdAt            DateTime               @default(now())
   updatedAt            DateTime               @updatedAt
+
+  @@index([loginNameKey])
 }
 
 model UserModulePermission {
