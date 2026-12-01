@@ -2,11 +2,10 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import {
-  computeEffectiveCanEditSchedule,
+  buildSessionUserFromDbUser,
   createSessionToken,
   getCurrentUser,
   SESSION_COOKIE_NAME,
-  UserRole,
 } from '@/lib/auth';
 
 export async function POST(req: Request) {
@@ -62,36 +61,27 @@ export async function POST(req: Request) {
         initialPassword: null,
         mustChangePassword: false,
       },
+      include: { modulePermissions: true },
     });
 
-    const normalizedRole: UserRole =
-      updated.role === 'VIEWER' && updated.canEditSchedule
-        ? 'LEADER'
-        : (updated.role as UserRole);
-
-    const newSessionUser = {
-      id: updated.id,
-      loginId: updated.loginId,
-      name: updated.name,
-      role: normalizedRole,
-      canEditSchedule: computeEffectiveCanEditSchedule(
-        normalizedRole,
-        updated.canEditSchedule
-      ),
-      mustChangePassword: false,
-      employeeId: updated.employeeId,
-    };
-
+    const newSessionUser = buildSessionUserFromDbUser(updated);
     const token = await createSessionToken(newSessionUser);
+
     const res = NextResponse.json({
       ok: true,
       user: newSessionUser,
+      defaultLandingPath: newSessionUser.defaultLandingPath || '/',
     });
+
+    const forwardedProto = req.headers.get('x-forwarded-proto');
+    const isSecureCookie =
+      forwardedProto === 'https' || process.env.COOKIE_SECURE === 'true';
 
     res.cookies.set(SESSION_COOKIE_NAME, token, {
       httpOnly: true,
       path: '/',
       sameSite: 'lax',
+      secure: isSecureCookie,
       maxAge: 60 * 60 * 24 * 7,
     });
 

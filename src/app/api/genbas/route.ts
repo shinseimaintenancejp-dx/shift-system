@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import {
+  canAccessGenbaPage,
+  canManageShift,
   canUserViewAllShiftHours,
   getCurrentUser,
-  isManagementUser,
 } from '@/lib/auth';
 import { parseCsvRows } from '@/lib/csv-utils';
 import {
@@ -38,7 +39,7 @@ export async function GET(req: Request) {
   if (!user) {
     return NextResponse.json({ error: '認証が必要です。' }, { status: 401 });
   }
-  if (user.role === 'VIEWER') {
+  if (!canAccessGenbaPage(user)) {
     return NextResponse.json(
       { error: 'この画面へのアクセス権限がありません。' },
       { status: 403 }
@@ -168,7 +169,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageShift(currentUser)) {
       return NextResponse.json(
         { error: '現場・シフトの登録は管理者のみ実行可能です。' },
         { status: 403 }
@@ -541,7 +542,7 @@ export async function POST(req: Request) {
 export async function PATCH(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageShift(currentUser)) {
       return NextResponse.json(
         { error: '更新権限がありません。' },
         { status: 403 }
@@ -714,7 +715,7 @@ export async function PATCH(req: Request) {
 export async function DELETE(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageShift(currentUser)) {
       return NextResponse.json(
         { error: '削除権限がありません。' },
         { status: 403 }

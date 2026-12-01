@@ -3,9 +3,250 @@ import { prisma, ensureWalMode } from './prisma';
 import { DEFAULT_OVERTIME_RULES } from './overtime-engine';
 import { EMPLOYEE_CODE_LENGTH, normalizeEmployeeCode } from './employee-code';
 import { syncJapaneseHolidaysToDb } from './japanese-holidays';
+import {
+  DEFAULT_OFFICE_FACILITIES,
+  DEFAULT_OFFICE_LABELS,
+} from './office/constants';
+import { resolveModularStateFromDbUser } from './permissions/registry';
 
 let initPromise: Promise<void> | null = null;
 let normalizeCodesPromise: Promise<void> | null = null;
+let officeInitPromise: Promise<void> | null = null;
+let modularRbacPromise: Promise<void> | null = null;
+
+const OFFICE_SCHEDULE_INIT_KEY = 'office_schedule_init_v1';
+const OFFICE_ADMIN_DEFAULT_HIDE_KEY = 'office_admin_default_hide_v1';
+const MODULAR_RBAC_INIT_KEY = 'rbac_modular_v1';
+
+/**
+ * Idempotently migrates all existing User accounts from the legacy 5-Actor model
+ * to the 3-Layer Modular RBAC schema (`systemRole`, `isShiftManager`, `UserModulePermission`).
+ * Safe to call repeatedly; executes inside a single SQLite transaction and records `SystemConfig.rbac_modular_v1`.
+ */
+export async function ensureModularRbacMigrated(): Promise<void> {
+  if (modularRbacPromise) {
+    return modularRbacPromise;
+  }
+
+  modularRbacPromise = (async () => {
+    try {
+      await ensureWalMode();
+
+      const existingMeta = await prisma.systemConfig.findUnique({
+        where: { key: MODULAR_RBAC_INIT_KEY },
+      });
+
+      const usersWithoutPerms = await prisma.user.findMany({
+        where: existingMeta
+          ? { modulePermissions: { none: {} } }
+          : undefined,
+        include: { modulePermissions: true },
+      });
+
+      if (existingMeta && usersWithoutPerms.length === 0) {
+        return;
+      }
+
+      await prisma.$transaction(async (tx) => {
+        for (const u of usersWithoutPerms) {
+          const resolved = resolveModularStateFromDbUser(u);
+
+          await tx.user.update({
+            where: { id: u.id },
+            data: {
+              systemRole: resolved.systemRole,
+              isShiftManager: resolved.isShiftManager,
+            },
+          });
+
+          await tx.userModulePermission.upsert({
+            where: {
+              userId_moduleKey: { userId: u.id, moduleKey: 'shift' },
+            },
+            update: {
+              level: resolved.permissions.shift,
+            },
+            create: {
+              userId: u.id,
+              moduleKey: 'shift',
+              level: resolved.permissions.shift,
+              metaJson: '{}',
+            },
+          });
+
+          await tx.userModulePermission.upsert({
+            where: {
+              userId_moduleKey: { userId: u.id, moduleKey: 'portal' },
+            },
+            update: {
+              level: resolved.permissions.portal,
+              metaJson: JSON.stringify({
+                showRow: resolved.showInOfficeSchedule,
+              }),
+            },
+            create: {
+              userId: u.id,
+              moduleKey: 'portal',
+              level: resolved.permissions.portal,
+              metaJson: JSON.stringify({
+                showRow: resolved.showInOfficeSchedule,
+              }),
+            },
+          });
+        }
+
+        if (!existingMeta) {
+          await tx.systemConfig.upsert({
+            where: { key: MODULAR_RBAC_INIT_KEY },
+            update: {
+              valueJson: JSON.stringify({
+                migratedAt: new Date().toISOString(),
+                migratedCount: usersWithoutPerms.length,
+                version: 1,
+              }),
+            },
+            create: {
+              key: MODULAR_RBAC_INIT_KEY,
+              valueJson: JSON.stringify({
+                migratedAt: new Date().toISOString(),
+                migratedCount: usersWithoutPerms.length,
+                version: 1,
+              }),
+            },
+          });
+        }
+      });
+    } catch (err) {
+      modularRbacPromise = null;
+      console.error('Modular RBAC migration error:', err);
+    }
+  })();
+
+  return modularRbacPromise;
+}
+
+/**
+ * Idempotently initializes the independent Office Schedule & Bulletin Board module:
+ * 1. Backfills existing non-employee system accounts (S00001...) to `officeScheduleLevel = 'ALL'` (once).
+ * 2. Configures `admin` (`SUPER_ADMIN`) with `officeScheduleLevel = 'ALL'` and `showInOfficeSchedule = false` by default.
+ * 3. Seeds default Cybozu-style event labels (`社内`, `現場`, `外出`, `会議`, `来客`, `休み`) and facilities (`応接室`, `会議室`, `社用車`).
+ */
+export async function ensureOfficeScheduleInitialized(): Promise<void> {
+  if (officeInitPromise) {
+    return officeInitPromise;
+  }
+
+  officeInitPromise = (async () => {
+    try {
+      await ensureWalMode();
+
+      const existingMeta = await prisma.systemConfig.findUnique({
+        where: { key: OFFICE_SCHEDULE_INIT_KEY },
+      });
+
+      if (!existingMeta) {
+        await prisma.$transaction(async (tx) => {
+          // Backfill existing office/management accounts (employeeId == null)
+          await tx.user.updateMany({
+            where: {
+              employeeId: null,
+              NOT: { loginId: 'admin' },
+              officeScheduleLevel: 'NONE',
+            },
+            data: {
+              officeScheduleLevel: 'ALL',
+              showInOfficeSchedule: true,
+            },
+          });
+
+          // Technical super-admin defaults to full access with hidden schedule row (Q2; toggleable ON in /users)
+          await tx.user.updateMany({
+            where: {
+              loginId: 'admin',
+              officeScheduleLevel: 'NONE',
+            },
+            data: {
+              officeScheduleLevel: 'ALL',
+              showInOfficeSchedule: false,
+            },
+          });
+
+          // Employee accounts (技能実習生 / 特定技能) default to showInOfficeSchedule = true when enabled later, while level stays NONE
+          const labelCount = await tx.officeEventLabel.count();
+          if (labelCount === 0) {
+            for (const item of DEFAULT_OFFICE_LABELS) {
+              await tx.officeEventLabel.create({
+                data: {
+                  name: item.name,
+                  colorKey: item.colorKey,
+                  displayOrder: item.displayOrder,
+                  isActive: true,
+                },
+              });
+            }
+          }
+
+          const facilityCount = await tx.officeFacility.count();
+          if (facilityCount === 0) {
+            for (const fac of DEFAULT_OFFICE_FACILITIES) {
+              await tx.officeFacility.create({
+                data: {
+                  name: fac.name,
+                  category: fac.category,
+                  displayOrder: fac.displayOrder,
+                  isActive: true,
+                },
+              });
+            }
+          }
+
+          await tx.systemConfig.upsert({
+            where: { key: OFFICE_SCHEDULE_INIT_KEY },
+            update: {
+              valueJson: JSON.stringify({
+                initializedAt: new Date().toISOString(),
+                version: 1,
+              }),
+            },
+            create: {
+              key: OFFICE_SCHEDULE_INIT_KEY,
+              valueJson: JSON.stringify({
+                initializedAt: new Date().toISOString(),
+                version: 1,
+              }),
+            },
+          });
+        });
+      }
+
+      // One-time idempotent default alignment (Q2): hide technical `admin` row by default (user can re-enable in /users)
+      const adminHideMeta = await prisma.systemConfig.findUnique({
+        where: { key: OFFICE_ADMIN_DEFAULT_HIDE_KEY },
+      });
+      if (!adminHideMeta) {
+        await prisma.$transaction(async (tx) => {
+          await tx.user.updateMany({
+            where: { loginId: 'admin' },
+            data: { showInOfficeSchedule: false },
+          });
+          await tx.systemConfig.upsert({
+            where: { key: OFFICE_ADMIN_DEFAULT_HIDE_KEY },
+            update: { valueJson: JSON.stringify({ appliedAt: new Date().toISOString() }) },
+            create: {
+              key: OFFICE_ADMIN_DEFAULT_HIDE_KEY,
+              valueJson: JSON.stringify({ appliedAt: new Date().toISOString() }),
+            },
+          });
+        });
+      }
+    } catch (err) {
+      officeInitPromise = null;
+      console.error('Office schedule initialization error:', err);
+    }
+  })();
+
+  return officeInitPromise;
+}
 
 /**
  * Idempotently upgrades any existing Employee.employeeCode (and linked User.loginId)
@@ -31,7 +272,11 @@ export async function ensureEmployeeCodesNormalized(): Promise<void> {
       const managerUsers = await prisma.user.findMany({
         where: {
           isActive: true,
-          OR: [{ role: 'LEADER' }, { role: 'VIEWER', canEditSchedule: true }],
+          OR: [
+            { isShiftManager: true },
+            { role: 'LEADER' },
+            { role: 'VIEWER', canEditSchedule: true },
+          ],
         },
         select: { id: true, name: true },
       });
@@ -133,6 +378,8 @@ export async function ensureDatabaseSeeded(): Promise<void> {
       const userCount = await prisma.user.count();
       if (userCount > 0) {
         await ensureEmployeeCodesNormalized();
+        await ensureOfficeScheduleInitialized();
+        await ensureModularRbacMigrated();
         await syncJapaneseHolidaysToDb(false);
         return;
       }
@@ -143,21 +390,29 @@ export async function ensureDatabaseSeeded(): Promise<void> {
       await prisma.user.upsert({
         where: { loginId: 'admin' },
         update: {
+          systemRole: 'SUPER_ADMIN',
           role: 'SUPER_ADMIN',
           canEditSchedule: true,
+          officeScheduleLevel: 'ALL',
           isActive: true,
         },
         create: {
           loginId: 'admin',
           passwordHash: adminHash,
           name: 'システム最高管理者',
+          systemRole: 'SUPER_ADMIN',
+          isShiftManager: false,
           role: 'SUPER_ADMIN',
           canEditSchedule: true,
+          officeScheduleLevel: 'ALL',
+          showInOfficeSchedule: false,
           mustChangePassword: forceChangeOnProd,
           isActive: true,
         },
       });
 
+      await ensureOfficeScheduleInitialized();
+      await ensureModularRbacMigrated();
       await syncJapaneseHolidaysToDb(false);
     } catch (err) {
       initPromise = null;

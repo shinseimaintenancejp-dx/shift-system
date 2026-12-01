@@ -41,7 +41,7 @@ export default function LoginPage() {
       if (data.mustChangePassword) {
         router.push('/change-password');
       } else {
-        router.push('/');
+        router.push(data.defaultLandingPath || '/');
       }
       router.refresh();
     } catch {
@@ -58,10 +58,10 @@ export default function LoginPage() {
             <CalendarDays className="h-7 w-7" />
           </div>
           <h1 className="text-2xl font-bold text-slate-700">
-            シフト管理システム
+            業務ポータル・シフト管理
           </h1>
           <p className="mt-1 text-sm font-medium text-slate-500">
-            技能実習生・特定技能 週間シフト管理
+            社内ポータル ／ 技能実習生・特定技能 週間シフト管理
           </p>
         </div>
 

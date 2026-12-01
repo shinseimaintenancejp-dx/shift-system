@@ -2,10 +2,14 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import {
+  canManageShift,
   generateInitialPassword,
   getCurrentUser,
-  isManagementUser,
 } from '@/lib/auth';
+import {
+  deriveLegacyFieldsFromModular,
+  resolveModularStateFromDbUser,
+} from '@/lib/permissions/registry';
 import { parseCsvRows } from '@/lib/csv-utils';
 import { normalizeEmployeeCode } from '@/lib/employee-code';
 
@@ -13,7 +17,13 @@ async function getActiveManagerUsers() {
   return prisma.user.findMany({
     where: {
       isActive: true,
-      OR: [{ role: 'LEADER' }, { role: 'VIEWER', canEditSchedule: true }],
+      OR: [
+        { isShiftManager: true },
+        {
+          modulePermissions: { none: {} },
+          OR: [{ role: 'LEADER' }, { role: 'VIEWER', canEditSchedule: true }],
+        },
+      ],
     },
     select: {
       id: true,
@@ -29,9 +39,9 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: '認証が必要です。' }, { status: 401 });
   }
-  if (!isManagementUser(user)) {
+  if (!canManageShift(user)) {
     return NextResponse.json(
-      { error: 'スタッフ一覧の閲覧は管理者のみ実行可能です。' },
+      { error: 'スタッフ一覧の閲覧はシフト管理者のみ実行可能です。' },
       { status: 403 }
     );
   }
@@ -40,14 +50,8 @@ export async function GET() {
     prisma.employee.findMany({
       include: {
         user: {
-          select: {
-            id: true,
-            loginId: true,
-            role: true,
-            initialPassword: true,
-            mustChangePassword: true,
-            canEditSchedule: true,
-            isActive: true,
+          include: {
+            modulePermissions: true,
           },
         },
         leaves: {
@@ -59,17 +63,31 @@ export async function GET() {
     getActiveManagerUsers(),
   ]);
 
-  // Hide initialPassword if current user is not management
-  const canViewCreds = isManagementUser(user);
-  const sanitized = employees.map((emp) => ({
-    ...emp,
-    user: emp.user
-      ? {
-          ...emp.user,
-          initialPassword: canViewCreds ? emp.user.initialPassword : null,
-        }
-      : null,
-  }));
+  const canViewCreds = canManageShift(user);
+  const sanitized = employees.map((emp) => {
+    if (!emp.user) {
+      return { ...emp, user: null };
+    }
+    const modular = resolveModularStateFromDbUser(emp.user);
+    return {
+      ...emp,
+      user: {
+        id: emp.user.id,
+        loginId: emp.user.loginId,
+        role: emp.user.role,
+        systemRole: modular.systemRole,
+        isShiftManager: modular.isShiftManager,
+        shiftLevel: modular.permissions.shift,
+        portalLevel: modular.permissions.portal,
+        initialPassword: canViewCreds ? emp.user.initialPassword : null,
+        mustChangePassword: emp.user.mustChangePassword,
+        canEditSchedule:
+          modular.permissions.shift === 'EDIT' ||
+          modular.permissions.shift === 'MANAGE',
+        isActive: emp.user.isActive,
+      },
+    };
+  });
 
   return NextResponse.json({ employees: sanitized, managerUsers });
 }
@@ -77,9 +95,9 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageShift(currentUser)) {
       return NextResponse.json(
-        { error: 'スタッフ登録・変更は管理者のみ実行可能です。' },
+        { error: 'スタッフ登録・変更はシフト管理者のみ実行可能です。' },
         { status: 403 }
       );
     }
@@ -398,11 +416,29 @@ export async function POST(req: Request) {
                   passwordHash: passHash,
                   initialPassword: initPass,
                   name: fullName,
+                  systemRole: 'USER',
+                  isShiftManager: false,
                   role: 'VIEWER',
                   canEditSchedule: false,
+                  officeScheduleLevel: 'NONE',
+                  showInOfficeSchedule: true,
                   mustChangePassword: true,
                   isActive: status !== 'RESIGNED',
                   employeeId: newEmp.id,
+                  modulePermissions: {
+                    create: [
+                      {
+                        moduleKey: 'shift',
+                        level: 'VIEW_SELF',
+                        metaJson: '{}',
+                      },
+                      {
+                        moduleKey: 'portal',
+                        level: 'NONE',
+                        metaJson: JSON.stringify({ showRow: true }),
+                      },
+                    ],
+                  },
                 },
               });
             }
@@ -528,10 +564,15 @@ export async function POST(req: Request) {
         },
       });
 
-      const empAccountRole =
-        body.accountRole === 'LEADER' ? 'LEADER' : 'VIEWER';
-      const empCanEdit =
-        empAccountRole === 'LEADER' ? Boolean(body.canEditSchedule) : false;
+      const isShiftManager = body.accountRole === 'LEADER';
+      const empCanEdit = isShiftManager ? Boolean(body.canEditSchedule) : false;
+      const empShiftLevel = empCanEdit ? 'EDIT' : 'VIEW_SELF';
+      const syncedLegacy = deriveLegacyFieldsFromModular({
+        systemRole: 'USER',
+        shift: empShiftLevel,
+        portal: 'NONE',
+        isShiftManager,
+      });
 
       const usr = await tx.user.create({
         data: {
@@ -539,11 +580,29 @@ export async function POST(req: Request) {
           passwordHash,
           initialPassword: initPass,
           name: fullName,
-          role: empAccountRole,
-          canEditSchedule: empCanEdit,
+          systemRole: 'USER',
+          isShiftManager,
+          role: syncedLegacy.role,
+          canEditSchedule: syncedLegacy.canEditSchedule,
+          officeScheduleLevel: 'NONE',
+          showInOfficeSchedule: true,
           mustChangePassword: true,
           isActive: status !== 'RESIGNED',
           employeeId: emp.id,
+          modulePermissions: {
+            create: [
+              {
+                moduleKey: 'shift',
+                level: empShiftLevel,
+                metaJson: '{}',
+              },
+              {
+                moduleKey: 'portal',
+                level: 'NONE',
+                metaJson: JSON.stringify({ showRow: true }),
+              },
+            ],
+          },
         },
       });
 
@@ -580,9 +639,9 @@ export async function POST(req: Request) {
 export async function PATCH(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageShift(currentUser)) {
       return NextResponse.json(
-        { error: 'スタッフ情報の更新は管理者のみ実行可能です。' },
+        { error: 'スタッフ情報の更新はシフト管理者のみ実行可能です。' },
         { status: 403 }
       );
     }
@@ -675,27 +734,71 @@ export async function PATCH(req: Request) {
       body.accountRole ||
       typeof body.canEditSchedule === 'boolean'
     ) {
-      const nextRole =
-        body.accountRole === 'LEADER'
-          ? 'LEADER'
-          : body.accountRole === 'VIEWER'
-            ? 'VIEWER'
-            : undefined;
-      await prisma.user.updateMany({
+      const linkedUser = await prisma.user.findUnique({
         where: { employeeId: updated.id },
-        data: {
-          ...(body.fullName ? { name: body.fullName.trim() } : {}),
-          ...(body.status
-            ? { isActive: body.status !== 'RESIGNED' }
-            : {}),
-          ...(nextRole ? { role: nextRole } : {}),
-          ...(nextRole === 'VIEWER'
-            ? { canEditSchedule: false }
-            : typeof body.canEditSchedule === 'boolean'
-              ? { canEditSchedule: body.canEditSchedule }
-              : {}),
-        },
+        include: { modulePermissions: true },
       });
+      if (linkedUser) {
+        const curModular = resolveModularStateFromDbUser(linkedUser);
+        const nextIsManager =
+          body.accountRole === 'LEADER'
+            ? true
+            : body.accountRole === 'VIEWER'
+              ? false
+              : curModular.isShiftManager;
+        const nextShiftLevel =
+          body.accountRole === 'VIEWER'
+            ? 'VIEW_SELF'
+            : typeof body.canEditSchedule === 'boolean'
+              ? body.canEditSchedule
+                ? 'EDIT'
+                : 'VIEW_SELF'
+              : curModular.permissions.shift;
+        const syncedLegacy = deriveLegacyFieldsFromModular({
+          systemRole: curModular.systemRole,
+          shift: nextShiftLevel,
+          portal: curModular.permissions.portal,
+          isShiftManager: nextIsManager,
+        });
+
+        await prisma.$transaction(async (tx) => {
+          await tx.user.update({
+            where: { id: linkedUser.id },
+            data: {
+              ...(body.fullName ? { name: body.fullName.trim() } : {}),
+              ...(body.status
+                ? { isActive: body.status !== 'RESIGNED' }
+                : {}),
+              isShiftManager: nextIsManager,
+              role: syncedLegacy.role,
+              canEditSchedule: syncedLegacy.canEditSchedule,
+            },
+          });
+          await tx.userModulePermission.upsert({
+            where: {
+              userId_moduleKey: { userId: linkedUser.id, moduleKey: 'shift' },
+            },
+            update: { level: nextShiftLevel },
+            create: {
+              userId: linkedUser.id,
+              moduleKey: 'shift',
+              level: nextShiftLevel,
+              metaJson: '{}',
+            },
+          });
+          if (!nextIsManager) {
+            await tx.employee.updateMany({
+              where: { managerUserId: linkedUser.id },
+              data: { managerUserId: null, managerName: '' },
+            });
+          } else if (body.fullName && body.fullName.trim() !== linkedUser.name) {
+            await tx.employee.updateMany({
+              where: { managerUserId: linkedUser.id },
+              data: { managerName: body.fullName.trim() },
+            });
+          }
+        });
+      }
     }
 
     return NextResponse.json({ employee: updated });
@@ -711,9 +814,9 @@ export async function PATCH(req: Request) {
 export async function DELETE(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageShift(currentUser)) {
       return NextResponse.json(
-        { error: 'スタッフ削除は管理者のみ実行可能です。' },
+        { error: 'スタッフ削除はシフト管理者のみ実行可能です。' },
         { status: 403 }
       );
     }

@@ -61,8 +61,10 @@ export default function ChangePasswordPage() {
       }
 
       setSuccess(true);
+      const destination =
+        data.defaultLandingPath || user?.defaultLandingPath || '/';
       setTimeout(() => {
-        router.push('/');
+        router.push(destination);
         router.refresh();
       }, 900);
     } catch {
@@ -154,7 +156,7 @@ export default function ChangePasswordPage() {
             {!user?.mustChangePassword && (
               <button
                 type="button"
-                onClick={() => router.push('/')}
+                onClick={() => router.push(user?.defaultLandingPath || '/')}
                 className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
               >
                 キャンセル

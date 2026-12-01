@@ -2,10 +2,12 @@ import { NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import {
+  canAccessShift,
+  canManageShift,
   canUserEditSchedule,
   canUserViewAllShiftHours,
   getCurrentUser,
-  isManagementUser,
+  getEffectiveShiftLevel,
 } from '@/lib/auth';
 import {
   DEFAULT_OVERTIME_RULES,
@@ -328,10 +330,16 @@ export async function GET(req: Request) {
     if (!user) {
       return NextResponse.json({ error: '認証が必要です。' }, { status: 401 });
     }
+    if (!canAccessShift(user)) {
+      return NextResponse.json(
+        { error: 'シフト管理へのアクセス権限がありません。' },
+        { status: 403 }
+      );
+    }
 
     await ensureLegacyLogsCleanedOnce();
 
-    const isCreator = isManagementUser(user);
+    const isCreator = canManageShift(user);
     const canEdit = canUserEditSchedule(user);
     const { searchParams } = new URL(req.url);
     const requestedWeek = searchParams.get('weekStartDate');
@@ -489,9 +497,13 @@ export async function GET(req: Request) {
       orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
     });
 
+    const shiftLevel = getEffectiveShiftLevel(user);
+    const isLeader = Boolean(user.isShiftManager);
+    const isNormalViewer = shiftLevel === 'VIEW_SELF' && !isLeader;
+
     // Build all-time Genba experience counts per employee -> genbaId -> shiftCount (skip on mobile view)
     const genbaExperienceMap: Record<string, Record<string, number>> = {};
-    if (!isMobileView && user.role !== 'VIEWER') {
+    if (!isMobileView && !isNormalViewer) {
       const allAssignmentsForHistory = await prisma.shiftAssignment.findMany({
         where: {
           schedule: { deletedAt: null },
@@ -514,8 +526,6 @@ export async function GET(req: Request) {
       }
     }
 
-    const isNormalViewer = user.role === 'VIEWER';
-    const isLeader = user.role === 'LEADER';
     const canViewAllShiftHours = canUserViewAllShiftHours(user);
     const selfEmployeeId =
       user.employeeId ||
@@ -942,7 +952,7 @@ export async function POST(req: Request) {
     // init_week: create a new weekly schedule (DRAFT)
     // -----------------------------------------------------------------------
     if (body.action === 'init_week') {
-      if (!isManagementUser(user)) {
+      if (!canManageShift(user)) {
         return NextResponse.json(
           { error: '新しい週のシフト表を作成する権限がありません。' },
           { status: 403 }
@@ -1164,7 +1174,7 @@ export async function POST(req: Request) {
     // delete_week: Soft Delete (Q6 — only シフト管理者 / 最高管理者; warns if ADJUSTING)
     // -----------------------------------------------------------------------
     if (body.action === 'delete_week') {
-      if (!isManagementUser(user)) {
+      if (!canManageShift(user)) {
         return NextResponse.json(
           { error: '週間シフト表を削除する権限がありません。' },
           { status: 403 }
@@ -1259,7 +1269,7 @@ export async function POST(req: Request) {
     // restore_week: Restore a soft-deleted weekly schedule (Q6)
     // -----------------------------------------------------------------------
     if (body.action === 'restore_week') {
-      if (!isManagementUser(user)) {
+      if (!canManageShift(user)) {
         return NextResponse.json(
           { error: '削除済みの週間シフト表を復元する権限がありません。' },
           { status: 403 }
@@ -1313,7 +1323,7 @@ export async function POST(req: Request) {
     // purge_deleted_week: Permanently remove an already soft-deleted schedule
     // -----------------------------------------------------------------------
     if (body.action === 'purge_deleted_week') {
-      if (!isManagementUser(user)) {
+      if (!canManageShift(user)) {
         return NextResponse.json(
           { error: '完全削除する権限がありません。' },
           { status: 403 }
@@ -1381,7 +1391,7 @@ export async function POST(req: Request) {
         });
       }
 
-      const isCreator = isManagementUser(user);
+      const isCreator = canManageShift(user);
       const isParticipant =
         sch.status === 'ADJUSTING' &&
         sch.editorSessions.some((es) => es.userId === user.id);
@@ -1505,7 +1515,7 @@ export async function POST(req: Request) {
           return pastWeekReadOnlyResponse();
         }
 
-        if (schedule.status === 'DRAFT' && !isManagementUser(user)) {
+        if (schedule.status === 'DRAFT' && !canManageShift(user)) {
           return NextResponse.json(
             {
               error:
@@ -2341,7 +2351,7 @@ export async function POST(req: Request) {
 
         // 1. 下書き -> 公開 (schedule creators only)
         if (existingSchedule.status === 'DRAFT') {
-          if (!isManagementUser(user)) {
+          if (!canManageShift(user)) {
             return NextResponse.json(
               { error: '下書きを公開する権限がありません。' },
               { status: 403 }
@@ -2638,7 +2648,7 @@ export async function POST(req: Request) {
     // remove_participant: Manager removes an abandoned/other participant & reverts their changes (Q5)
     // -----------------------------------------------------------------------
     if (body.action === 'remove_participant') {
-      if (!isManagementUser(user)) {
+      if (!canManageShift(user)) {
         return NextResponse.json(
           { error: '調整セッションの参加者を解除する権限がありません。' },
           { status: 403 }

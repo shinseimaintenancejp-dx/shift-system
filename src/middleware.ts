@@ -8,6 +8,12 @@ const redirectTo = (req: NextRequest, pathname: string): NextResponse => {
   return NextResponse.redirect(url);
 };
 
+/**
+ * Zero-Drift Authentication Middleware:
+ * - Only verifies session presence and `mustChangePassword`.
+ * - Fine-grained module permissions (`shift`, `portal`, `systemRole`) are evaluated live
+ *   against SQLite via `getCurrentUser()` in API routes and pages, eliminating 7-day JWT drift.
+ */
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
@@ -27,7 +33,7 @@ export async function middleware(req: NextRequest) {
       if (sessionUser.mustChangePassword) {
         return redirectTo(req, '/change-password');
       }
-      return redirectTo(req, '/');
+      return redirectTo(req, sessionUser.defaultLandingPath || '/');
     }
     return NextResponse.next();
   }
@@ -38,17 +44,6 @@ export async function middleware(req: NextRequest) {
 
   if (sessionUser.mustChangePassword && pathname !== '/change-password') {
     return redirectTo(req, '/change-password');
-  }
-
-  // Actor 1 (VIEWER: 一般スタッフ) cannot access master/history/admin routes
-  if (
-    sessionUser.role === 'VIEWER' &&
-    (pathname.startsWith('/genbas') ||
-      pathname.startsWith('/employees') ||
-      pathname.startsWith('/users') ||
-      pathname.startsWith('/settings'))
-  ) {
-    return redirectTo(req, '/');
   }
 
   return NextResponse.next();

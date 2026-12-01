@@ -7,10 +7,9 @@ import {
 } from '@/lib/employee-code';
 import { ensureDatabaseSeeded } from '@/lib/seed-init';
 import {
-  computeEffectiveCanEditSchedule,
+  buildSessionUserFromDbUser,
   createSessionToken,
   SESSION_COOKIE_NAME,
-  UserRole,
 } from '@/lib/auth';
 
 export async function POST(req: Request) {
@@ -36,10 +35,14 @@ export async function POST(req: Request) {
       normalizeSystemAccountLoginId(rawLoginId);
     const user =
       (normalizedCode
-        ? await prisma.user.findUnique({ where: { loginId: normalizedCode } })
+        ? await prisma.user.findUnique({
+            where: { loginId: normalizedCode },
+            include: { modulePermissions: true },
+          })
         : null) ??
       (await prisma.user.findUnique({
         where: { loginId: rawLoginId },
+        include: { modulePermissions: true },
       }));
 
     if (!user || !user.isActive) {
@@ -57,28 +60,13 @@ export async function POST(req: Request) {
       );
     }
 
-    const normalizedRole: UserRole =
-      user.role === 'VIEWER' && user.canEditSchedule
-        ? 'LEADER'
-        : (user.role as UserRole);
-
-    const sessionUser = {
-      id: user.id,
-      loginId: user.loginId,
-      name: user.name,
-      role: normalizedRole,
-      canEditSchedule: computeEffectiveCanEditSchedule(
-        normalizedRole,
-        user.canEditSchedule
-      ),
-      mustChangePassword: user.mustChangePassword,
-      employeeId: user.employeeId,
-    };
-
+    const sessionUser = buildSessionUserFromDbUser(user);
     const token = await createSessionToken(sessionUser);
+
     const res = NextResponse.json({
       user: sessionUser,
       mustChangePassword: user.mustChangePassword,
+      defaultLandingPath: sessionUser.defaultLandingPath || '/',
     });
 
     const forwardedProto = req.headers.get('x-forwarded-proto');

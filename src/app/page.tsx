@@ -51,7 +51,15 @@ import {
 import { useIsMobileLayout, isMobileViewportNow } from '@/hooks/useIsMobileLayout';
 import { useScheduleSync } from '@/hooks/useScheduleSync';
 import { useWriteTracker } from '@/hooks/useWriteTracker';
-import { SessionUser } from '@/lib/auth';
+import type { SessionUser } from '@/lib/jwt';
+import {
+  canAccessShift,
+  canEditShift,
+  canManageShift,
+  canViewAllShiftHours as checkCanViewAllShiftHours,
+  getEffectiveShiftLevel,
+  resolveDefaultLandingPath,
+} from '@/lib/permissions/engine';
 import {
   AvailabilityEvaluationResult,
   EmployeeOvertimeEvaluation,
@@ -258,6 +266,13 @@ export default function ScheduleHomePage() {
             window.location.replace('/login');
             return;
           }
+          if (!canAccessShift(meData.user)) {
+            const targetPath = resolveDefaultLandingPath(meData.user);
+            if (targetPath !== '/') {
+              window.location.replace(targetPath);
+              return;
+            }
+          }
           setCurrentUser(meData.user);
           currentUserIdRef.current = meData.user.id;
         }
@@ -381,8 +396,12 @@ export default function ScheduleHomePage() {
     setCanScrollRight(scrollLeft + clientWidth < scrollWidth - 12);
   }, []);
 
-  // Actor 1 (VIEWER): Normal employee / general staff
-  const isNormalStaff = currentUser?.role === 'VIEWER';
+  // Normal staff: VIEW_SELF without isShiftManager
+  const isNormalStaff = Boolean(
+    currentUser &&
+      getEffectiveShiftLevel(currentUser) === 'VIEW_SELF' &&
+      !currentUser.isShiftManager
+  );
   const effectiveViewMode =
     isNormalStaff && viewMode === 'HEADCOUNT' ? 'GRID' : viewMode;
 
@@ -450,28 +469,14 @@ export default function ScheduleHomePage() {
     }
   }, [rosterGenbas, selectedRosterGenbaId]);
 
-  // Schedule Creator (シフト管理者 / 最高管理者)
-  const isScheduleCreator = Boolean(
-    currentUser &&
-      (currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'SCHEDULER')
-  );
+  // Schedule Creator (shift = MANAGE or SUPER_ADMIN)
+  const isScheduleCreator = canManageShift(currentUser);
 
-  // Authorized Editor (SUPER_ADMIN, SCHEDULER, TANTOU, or LEADER with canEditSchedule=true)
-  const hasEditPermission = Boolean(
-    currentUser &&
-      (currentUser.role === 'SUPER_ADMIN' ||
-        currentUser.role === 'SCHEDULER' ||
-        currentUser.role === 'TANTOU' ||
-        (currentUser.role === 'LEADER' && currentUser.canEditSchedule))
-  );
+  // Authorized Editor (shift = EDIT / MANAGE or SUPER_ADMIN)
+  const hasEditPermission = canEditShift(currentUser);
 
-  // Only Roles 3, 4, 5 (現場担当・事務 / シフト管理者 / 最高管理者) can view shift working hours across all staff
-  const canViewAllShiftHours = Boolean(
-    currentUser &&
-      (currentUser.role === 'SUPER_ADMIN' ||
-        currentUser.role === 'SCHEDULER' ||
-        currentUser.role === 'TANTOU')
-  );
+  // Full working-hour visibility (shift >= VIEW_ALL or SUPER_ADMIN)
+  const canViewAllShiftHours = checkCanViewAllShiftHours(currentUser);
 
   // Past weeks (weekEndDate < today in JST) are strictly view-only for every role
   const isPastCurrentSchedule = Boolean(

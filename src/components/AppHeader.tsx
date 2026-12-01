@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   CalendarDays,
+  ClipboardList,
   Building2,
   Users,
   ShieldCheck,
@@ -13,7 +14,20 @@ import {
   KeyRound,
   MoreVertical,
 } from 'lucide-react';
-import { SessionUser } from '@/lib/auth';
+import type { SessionUser } from '@/lib/jwt';
+import {
+  canAccessGenbaPage,
+  canAccessPortal,
+  canAccessShift,
+  canManageShift,
+  canManageUsers,
+  getEffectivePortalLevel,
+  getEffectiveShiftLevel,
+  getEffectiveSystemRole,
+  isSuperAdmin,
+  resolveDefaultLandingPath,
+} from '@/lib/permissions/engine';
+import { resolveUserSummaryBadge } from '@/lib/permissions/registry';
 import { useIsMobileLayout } from '@/hooks/useIsMobileLayout';
 
 interface AppHeaderProps {
@@ -27,8 +41,17 @@ export function AppHeader({ user }: AppHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  const isManager =
-    user.role === 'SUPER_ADMIN' || user.role === 'SCHEDULER';
+  const hasPortal = canAccessPortal(user);
+  const hasShift = canAccessShift(user);
+  const defaultHref = resolveDefaultLandingPath(user);
+  const isPortalOnlyUser = hasPortal && !hasShift;
+
+  const summaryBadge = resolveUserSummaryBadge({
+    systemRole: getEffectiveSystemRole(user),
+    shift: getEffectiveShiftLevel(user),
+    portal: getEffectivePortalLevel(user),
+    isShiftManager: Boolean(user.isShiftManager),
+  });
 
   const handleLogout = async () => {
     setMenuOpen(false);
@@ -67,88 +90,60 @@ export function AppHeader({ user }: AppHeaderProps) {
     };
   }, [menuOpen]);
 
-  const roleBadgeLabel =
-    user.role === 'SUPER_ADMIN'
-      ? '最高管理者'
-      : user.role === 'SCHEDULER'
-        ? 'シフト管理者'
-        : user.role === 'TANTOU'
-          ? '現場担当・事務'
-          : user.role === 'LEADER'
-            ? user.canEditSchedule
-              ? 'マネージャー（編集可）'
-              : 'マネージャー'
-            : 'スタッフ';
-
-  const mobileRoleBadgeShort =
-    user.role === 'SUPER_ADMIN'
-      ? '最高管理'
-      : user.role === 'SCHEDULER'
-        ? 'シフト管理'
-        : user.role === 'TANTOU'
-          ? '現場担当'
-          : user.role === 'LEADER'
-            ? 'マネージャー'
-            : 'スタッフ';
-
-  const roleBadgeClass =
-    user.role === 'SUPER_ADMIN'
-      ? 'border-purple-200/70 bg-purple-50/80 text-purple-700'
-      : user.role === 'SCHEDULER'
-        ? 'border-indigo-200/70 bg-indigo-50/80 text-indigo-700'
-        : user.role === 'TANTOU'
-          ? 'border-sky-200/70 bg-sky-50/80 text-sky-700'
-          : user.role === 'LEADER'
-            ? user.canEditSchedule
-              ? 'border-emerald-200/70 bg-emerald-50/80 text-emerald-700'
-              : 'border-teal-200/70 bg-teal-50/80 text-teal-700'
-            : 'border-slate-200/70 bg-white text-slate-600';
-
+  // Navigation order: 社内ポータル FIRST, followed by シフト表 and management tabs
   const navItems = [
+    {
+      href: '/office-schedule',
+      label: '社内ポータル',
+      icon: ClipboardList,
+      visible: hasPortal,
+    },
     {
       href: '/',
       label: 'シフト表',
       icon: CalendarDays,
-      visible: true,
+      visible: hasShift,
     },
     {
       href: '/genbas',
       label: '現場・実績',
       icon: Building2,
-      visible: user.role !== 'VIEWER',
+      visible: canAccessGenbaPage(user),
     },
     {
       href: '/employees',
       label: 'スタッフ',
       icon: Users,
-      visible: isManager,
+      visible: canManageShift(user),
     },
     {
       href: '/users',
       label: 'アカウント',
       icon: ShieldCheck,
-      visible: isManager,
+      visible: canManageUsers(user),
     },
     {
       href: '/settings',
       label: '労務設定',
       icon: SlidersHorizontal,
-      visible: user.role === 'SUPER_ADMIN',
+      visible: isSuperAdmin(user),
     },
   ];
 
   const visibleNavItems = navItems.filter((item) => item.visible);
+  const BrandIcon = isPortalOnlyUser ? ClipboardList : CalendarDays;
+  const brandTitle = isPortalOnlyUser ? '社内ポータル' : 'シフト管理';
 
   if (isMobile) {
     return (
       <header className="no-print sticky top-0 z-40 h-14 border-b border-slate-200/70 bg-white/95 backdrop-blur-xs">
         <div className="flex h-full items-center justify-between gap-2 px-3">
-          <Link href="/" className="flex shrink-0 items-center gap-2">
+          <Link href={defaultHref} className="flex shrink-0 items-center gap-2">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50/75 text-indigo-600">
-              <CalendarDays className="h-4 w-4" />
+              <BrandIcon className="h-4 w-4" aria-hidden="true" />
             </div>
             <span className="text-[15px] font-bold tracking-tight text-slate-700 whitespace-nowrap">
-              シフト管理
+              {brandTitle}
             </span>
           </Link>
 
@@ -161,9 +156,9 @@ export function AppHeader({ user }: AppHeaderProps) {
                 {user.name}
               </span>
               <span
-                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${roleBadgeClass}`}
+                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${summaryBadge.badgeClass}`}
               >
-                {mobileRoleBadgeShort}
+                {summaryBadge.shortLabel}
               </span>
             </div>
 
@@ -176,7 +171,7 @@ export function AppHeader({ user }: AppHeaderProps) {
                 aria-label="メニューを開く"
                 className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-slate-600 hover:bg-[#F8FAFC] active:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/70"
               >
-                <MoreVertical className="h-4 w-4" />
+                <MoreVertical className="h-4 w-4" aria-hidden="true" />
               </button>
 
               {menuOpen && (
@@ -189,7 +184,7 @@ export function AppHeader({ user }: AppHeaderProps) {
                       {user.name}
                     </div>
                     <div className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">
-                      ID: {user.loginId} • {roleBadgeLabel}
+                      ID: {user.loginId} • {summaryBadge.label}
                     </div>
                   </div>
 
@@ -203,6 +198,7 @@ export function AppHeader({ user }: AppHeaderProps) {
                             key={item.href}
                             href={item.href}
                             role="menuitem"
+                            aria-current={active ? 'page' : undefined}
                             onClick={() => setMenuOpen(false)}
                             className={`flex min-h-[42px] items-center gap-2.5 px-3.5 py-2 text-sm font-semibold transition-colors ${
                               active
@@ -210,7 +206,7 @@ export function AppHeader({ user }: AppHeaderProps) {
                                 : 'text-slate-600 hover:bg-[#F8FAFC]'
                             }`}
                           >
-                            <Icon className="h-4 w-4 shrink-0" />
+                            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                             <span>{item.label}</span>
                           </Link>
                         );
@@ -225,7 +221,7 @@ export function AppHeader({ user }: AppHeaderProps) {
                       onClick={() => setMenuOpen(false)}
                       className="flex min-h-[42px] items-center gap-2.5 px-3.5 py-2 text-sm font-semibold text-slate-600 hover:bg-[#F8FAFC]"
                     >
-                      <KeyRound className="h-4 w-4 shrink-0 text-slate-400" />
+                      <KeyRound className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
                       <span>パスワード変更</span>
                     </Link>
 
@@ -235,7 +231,7 @@ export function AppHeader({ user }: AppHeaderProps) {
                       onClick={handleLogout}
                       className="flex min-h-[42px] w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm font-semibold text-rose-700 hover:bg-rose-50/70"
                     >
-                      <LogOut className="h-4 w-4 shrink-0 text-rose-500" />
+                      <LogOut className="h-4 w-4 shrink-0 text-rose-500" aria-hidden="true" />
                       <span>ログアウト</span>
                     </button>
                   </div>
@@ -248,21 +244,20 @@ export function AppHeader({ user }: AppHeaderProps) {
     );
   }
 
-  // PC Layout: 100% preserved
   return (
     <header className="no-print border-b border-slate-200/60 bg-white/95 backdrop-blur-xs">
       <div className="mx-auto flex max-w-[2560px] flex-wrap items-center justify-between gap-4 px-5 py-3.5">
         <div className="flex items-center gap-6">
-          <Link href="/" className="flex items-center gap-3">
+          <Link href={defaultHref} className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50/70 text-indigo-500">
-              <CalendarDays className="h-5 w-5" />
+              <BrandIcon className="h-5 w-5" aria-hidden="true" />
             </div>
             <span className="text-lg font-bold tracking-tight text-slate-700 whitespace-nowrap">
-              シフト管理
+              {brandTitle}
             </span>
           </Link>
 
-          <nav className="flex flex-wrap items-center gap-1.5">
+          <nav aria-label="主要ナビゲーション" className="flex flex-wrap items-center gap-1.5">
             {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const active = pathname === item.href;
@@ -270,13 +265,14 @@ export function AppHeader({ user }: AppHeaderProps) {
                 <Link
                   key={item.href}
                   href={item.href}
+                  aria-current={active ? 'page' : undefined}
                   className={`flex items-center gap-2 rounded-xl border px-4 py-2 text-sm font-semibold transition-all whitespace-nowrap ${
                     active
                       ? 'border-indigo-200/75 bg-indigo-50/75 text-indigo-700'
                       : 'border-transparent text-slate-500 hover:bg-[#F8FAFC] hover:text-slate-700'
                   }`}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-4 w-4" aria-hidden="true" />
                   <span>{item.label}</span>
                 </Link>
               );
@@ -290,9 +286,9 @@ export function AppHeader({ user }: AppHeaderProps) {
               {user.name}
             </span>
             <span
-              className={`rounded-md border px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${roleBadgeClass}`}
+              className={`rounded-md border px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${summaryBadge.badgeClass}`}
             >
-              {roleBadgeLabel}
+              {summaryBadge.label}
             </span>
           </div>
 
@@ -301,7 +297,7 @@ export function AppHeader({ user }: AppHeaderProps) {
             className="flex items-center gap-1.5 rounded-xl border border-slate-200/75 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-[#F8FAFC] hover:text-slate-700 whitespace-nowrap"
             title="パスワード変更"
           >
-            <KeyRound className="h-4 w-4 text-slate-400" />
+            <KeyRound className="h-4 w-4 text-slate-400" aria-hidden="true" />
             <span className="hidden md:inline">PW変更</span>
           </Link>
 
@@ -310,7 +306,7 @@ export function AppHeader({ user }: AppHeaderProps) {
             onClick={handleLogout}
             className="flex items-center gap-1.5 rounded-xl border border-slate-200/75 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-rose-50/70 hover:text-rose-700 hover:border-rose-200/80 transition-colors whitespace-nowrap"
           >
-            <LogOut className="h-4 w-4" />
+            <LogOut className="h-4 w-4" aria-hidden="true" />
             <span className="hidden sm:inline">ログアウト</span>
           </button>
         </div>

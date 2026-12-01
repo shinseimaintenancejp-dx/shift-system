@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays } from 'lucide-react';
-import { SessionUser } from '@/lib/auth';
+import type { SessionUser } from '@/lib/jwt';
+import { getEffectiveShiftLevel } from '@/lib/permissions/engine';
 import { getCoworkersForGenbaDay } from '@/lib/mobile-schedule-selectors';
 import {
   EmployeeOvertimeEvaluation,
@@ -62,8 +63,9 @@ export default function MobileScheduleWorkspace({
   onSelectWeek,
   onSilentReload,
 }: MobileScheduleWorkspaceProps) {
-  const isViewer = currentUser.role === 'VIEWER';
-  const isLeader = currentUser.role === 'LEADER';
+  const isLeader = Boolean(currentUser.isShiftManager);
+  const isViewer =
+    getEffectiveShiftLevel(currentUser) === 'VIEW_SELF' && !isLeader;
   const isFullRosterRole = canViewAllShiftHours; // Roles 3 (TANTOU), 4 (SCHEDULER), 5 (SUPER_ADMIN)
 
   const employeesById = useMemo(() => {

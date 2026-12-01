@@ -17,7 +17,13 @@ import { AppHeader } from '@/components/AppHeader';
 import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { SearchableGenbaSelect } from '@/components/SearchableGenbaSelect';
 import { ToastSnackbar } from '@/components/ToastSnackbar';
-import { SessionUser } from '@/lib/auth';
+import type { SessionUser } from '@/lib/jwt';
+import {
+  canAccessGenbaPage,
+  canManageShift,
+  canViewAllShiftHours as checkCanViewAllShiftHours,
+  resolveDefaultLandingPath,
+} from '@/lib/permissions/engine';
 import {
   buildSuggestedShiftCodeName,
   countChars,
@@ -139,12 +145,8 @@ export default function GenbasPage() {
     toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 10000);
   };
 
-  const isManager =
-    currentUser?.role === 'SUPER_ADMIN' || currentUser?.role === 'SCHEDULER';
-  const canViewAllShiftHours =
-    currentUser?.role === 'SUPER_ADMIN' ||
-    currentUser?.role === 'SCHEDULER' ||
-    currentUser?.role === 'TANTOU';
+  const isManager = canManageShift(currentUser);
+  const canViewAllShiftHours = checkCanViewAllShiftHours(currentUser);
 
   const loadMasterData = async () => {
     setLoading(true);
@@ -156,6 +158,10 @@ export default function GenbasPage() {
       const meData = await meRes.json();
       if (!meRes.ok || !meData.user) {
         window.location.replace('/login');
+        return;
+      }
+      if (!canAccessGenbaPage(meData.user)) {
+        window.location.replace(resolveDefaultLandingPath(meData.user));
         return;
       }
       setCurrentUser(meData.user);

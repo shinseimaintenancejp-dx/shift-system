@@ -1,6 +1,34 @@
 import { cookies } from 'next/headers';
 import { prisma } from './prisma';
-import { ensureEmployeeCodesNormalized } from './seed-init';
+import {
+  ensureEmployeeCodesNormalized,
+  ensureModularRbacMigrated,
+} from './seed-init';
+import { OfficeScheduleLevel } from './office/constants';
+import {
+  deriveLegacyFieldsFromModular,
+  resolveModularStateFromDbUser,
+} from './permissions/registry';
+import {
+  canAccessGenbaPage,
+  canAccessPortal,
+  canAccessShift,
+  canActorManageTargetAccount,
+  canEditAllPortal,
+  canEditShift,
+  canLookupGenbaInPortal,
+  canManageLaborSettings,
+  canManagePortal,
+  canManageShift,
+  canManageUsers,
+  canViewAllShiftHours,
+  getEffectivePortalLevel,
+  getEffectiveShiftLevel,
+  getEffectiveSystemRole,
+  isSuperAdmin,
+  resolveDefaultLandingPath,
+  validatePermissionAssignment,
+} from './permissions/engine';
 import {
   createSessionToken,
   SESSION_COOKIE_NAME,
@@ -15,29 +43,84 @@ export {
   SESSION_COOKIE_NAME,
   type SessionUser,
   type UserRole,
+  type OfficeScheduleLevel,
+  isSuperAdmin,
+  getEffectiveSystemRole,
+  getEffectiveShiftLevel,
+  getEffectivePortalLevel,
+  canManageUsers,
+  canManageLaborSettings,
+  canAccessShift,
+  canViewAllShiftHours,
+  canAccessGenbaPage,
+  canEditShift,
+  canManageShift,
+  canAccessPortal,
+  canEditAllPortal,
+  canManagePortal,
+  canLookupGenbaInPortal,
+  resolveDefaultLandingPath,
+  canActorManageTargetAccount,
+  validatePermissionAssignment,
 };
 
-export function computeEffectiveCanEditSchedule(
-  role: string,
-  canEditFlag: boolean
-): boolean {
-  if (
-    role === 'SUPER_ADMIN' ||
-    role === 'SCHEDULER' ||
-    role === 'TANTOU'
-  ) {
-    return true;
-  }
-  if (role === 'LEADER') {
-    return Boolean(canEditFlag);
-  }
-  // VIEWER (Actor 1: normal user) is strictly view-only
-  return false;
+export function buildSessionUserFromDbUser(dbUser: {
+  id: string;
+  loginId: string;
+  name: string;
+  role: string;
+  systemRole: string;
+  isShiftManager: boolean;
+  canEditSchedule: boolean;
+  officeScheduleLevel: string;
+  showInOfficeSchedule: boolean;
+  mustChangePassword: boolean;
+  employeeId: string | null;
+  modulePermissions?: Array<{
+    moduleKey: string;
+    level: string;
+    metaJson: string;
+  }>;
+}): SessionUser {
+  const modular = resolveModularStateFromDbUser(dbUser);
+  const syncedLegacy = deriveLegacyFieldsFromModular({
+    systemRole: modular.systemRole,
+    shift: modular.permissions.shift,
+    portal: modular.permissions.portal,
+    isShiftManager: modular.isShiftManager,
+  });
+
+  const subject = {
+    id: dbUser.id,
+    role: syncedLegacy.role,
+    systemRole: modular.systemRole,
+    isShiftManager: modular.isShiftManager,
+    canEditSchedule: syncedLegacy.canEditSchedule,
+    employeeId: dbUser.employeeId,
+    permissions: modular.permissions,
+  };
+
+  return {
+    id: dbUser.id,
+    loginId: dbUser.loginId,
+    name: dbUser.name,
+    role: syncedLegacy.role,
+    systemRole: modular.systemRole,
+    isShiftManager: modular.isShiftManager,
+    canEditSchedule: canEditShift(subject),
+    mustChangePassword: dbUser.mustChangePassword,
+    employeeId: dbUser.employeeId,
+    permissions: modular.permissions,
+    officeScheduleLevel: modular.permissions.portal,
+    showInOfficeSchedule: modular.showInOfficeSchedule,
+    defaultLandingPath: resolveDefaultLandingPath(subject),
+  };
 }
 
 export async function getCurrentUser(): Promise<SessionUser | null> {
   try {
     await ensureEmployeeCodesNormalized();
+    await ensureModularRbacMigrated();
     const cookieStore = await cookies();
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
     if (!token) return null;
@@ -47,83 +130,41 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
 
     const dbUser = await prisma.user.findUnique({
       where: { id: payload.id },
+      include: { modulePermissions: true },
     });
 
     if (!dbUser || !dbUser.isActive) {
       return null;
     }
 
-    // Backward-compatible migration in runtime: if a VIEWER had canEditSchedule=true from legacy data, treat as LEADER
-    const normalizedRole: UserRole =
-      dbUser.role === 'VIEWER' && dbUser.canEditSchedule
-        ? 'LEADER'
-        : (dbUser.role as UserRole);
-
-    return {
-      id: dbUser.id,
-      loginId: dbUser.loginId,
-      name: dbUser.name,
-      role: normalizedRole,
-      canEditSchedule: computeEffectiveCanEditSchedule(
-        normalizedRole,
-        dbUser.canEditSchedule
-      ),
-      mustChangePassword: dbUser.mustChangePassword,
-      employeeId: dbUser.employeeId,
-    };
+    return buildSessionUserFromDbUser(dbUser);
   } catch {
     return null;
   }
 }
 
-export function isSuperAdmin(user: SessionUser | null): boolean {
-  return Boolean(user && user.role === 'SUPER_ADMIN');
+// ============================================================================
+// Backward-compatible semantic aliases delegating to Modular RBAC Engine
+// ============================================================================
+
+export function canUserAccessOfficeSchedule(user: SessionUser | null): boolean {
+  return canAccessPortal(user);
 }
 
-export function isManagementUser(user: SessionUser | null): boolean {
-  return Boolean(
-    user && (user.role === 'SUPER_ADMIN' || user.role === 'SCHEDULER')
-  );
+export function canUserEditAllOfficeEvents(user: SessionUser | null): boolean {
+  return canEditAllPortal(user);
+}
+
+export function canUserManageOfficePortal(user: SessionUser | null): boolean {
+  return canManagePortal(user);
 }
 
 export function canUserEditSchedule(user: SessionUser | null): boolean {
-  if (!user) return false;
-  return computeEffectiveCanEditSchedule(user.role, user.canEditSchedule);
+  return canEditShift(user);
 }
 
-/**
- * Only Actor 3 (TANTOU: 現場担当・事務), Actor 4 (SCHEDULER: シフト管理者),
- * and Actor 5 (SUPER_ADMIN: 最高管理者) can view shift working hours across all employees.
- * Normal users (Actor 1 VIEWER, Actor 2 LEADER) may only see working hours on their own shifts.
- */
 export function canUserViewAllShiftHours(user: SessionUser | null): boolean {
-  if (!user) return false;
-  return (
-    user.role === 'SUPER_ADMIN' ||
-    user.role === 'SCHEDULER' ||
-    user.role === 'TANTOU'
-  );
-}
-
-/**
- * Checks whether `actor` is allowed to create or modify an account of `targetRole`.
- * - Actor 5 (SUPER_ADMIN): Can manage all roles (1..5).
- * - Actor 4 (SCHEDULER): Can only create/manage Actor 1 (VIEWER), Actor 2 (LEADER), Actor 3 (TANTOU).
- */
-export function canManageTargetRole(
-  actor: SessionUser | null,
-  targetRole: string
-): boolean {
-  if (!actor) return false;
-  if (actor.role === 'SUPER_ADMIN') return true;
-  if (actor.role === 'SCHEDULER') {
-    return (
-      targetRole === 'VIEWER' ||
-      targetRole === 'LEADER' ||
-      targetRole === 'TANTOU'
-    );
-  }
-  return false;
+  return canViewAllShiftHours(user);
 }
 
 export function generateInitialPassword(employeeCode: string): string {

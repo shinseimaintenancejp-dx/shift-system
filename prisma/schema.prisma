@@ -8,20 +8,45 @@ datasource db {
 }
 
 model User {
-  id                 String    @id @default(cuid())
-  loginId            String    @unique
-  passwordHash       String
-  initialPassword    String?
-  name               String
-  role               String    @default("VIEWER") // SUPER_ADMIN | SCHEDULER | VIEWER
-  canEditSchedule    Boolean   @default(false)
-  mustChangePassword Boolean   @default(true)
-  isActive           Boolean   @default(true)
-  employeeId         String?    @unique
-  employee           Employee?  @relation("EmployeeAccount", fields: [employeeId], references: [id], onDelete: SetNull)
-  managedEmployees   Employee[] @relation("ManagerEmployees")
-  createdAt          DateTime   @default(now())
-  updatedAt          DateTime   @updatedAt
+  id                   String                 @id @default(cuid())
+  loginId              String                 @unique
+  passwordHash         String
+  initialPassword      String?
+  name                 String
+  // Layer 1: Platform / Account Management Role (SUPER_ADMIN | ADMIN | USER)
+  systemRole           String                 @default("USER")
+  // Operational flag: whether this user appears in スタッフ管理「マネージャー」dropdown & manages a trainee team
+  isShiftManager       Boolean                @default(false)
+  // Legacy columns kept synchronized on write for 100% additive zero-downtime compatibility
+  role                 String                 @default("VIEWER") // SUPER_ADMIN | SCHEDULER | TANTOU | LEADER | VIEWER
+  canEditSchedule      Boolean                @default(false)
+  officeScheduleLevel  String                 @default("NONE") // NONE | SELF | ALL
+  showInOfficeSchedule Boolean                @default(true)
+  mustChangePassword   Boolean                @default(true)
+  isActive             Boolean                @default(true)
+  employeeId           String?                @unique
+  employee             Employee?              @relation("EmployeeAccount", fields: [employeeId], references: [id], onDelete: SetNull)
+  managedEmployees     Employee[]             @relation("ManagerEmployees")
+  modulePermissions    UserModulePermission[]
+  officeBulletins      OfficeBulletin[]       @relation("UserOfficeBulletins")
+  officeBulletinReads  OfficeBulletinRead[]   @relation("UserOfficeBulletinReads")
+  createdOfficeEvents  OfficeEvent[]          @relation("UserCreatedOfficeEvents")
+  officeAttendances    OfficeEventAttendee[]  @relation("UserOfficeAttendances")
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+}
+
+model UserModulePermission {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  moduleKey String   // "shift" | "portal" | (extensible: "visa", "leave", ...)
+  level     String   @default("NONE")
+  metaJson  String   @default("{}") // e.g. {"showRow": true} for portal
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, moduleKey])
+  @@index([moduleKey, level])
 }
 
 model Employee {
@@ -221,4 +246,130 @@ model JapaneseHoliday {
   name      String   // Official Japanese holiday name (e.g. "勤労感謝の日", "振替休日")
   source    String   @default("AUTO") // CABINET_OFFICE | HOLIDAYS_JP | STATUTORY_LAW
   updatedAt DateTime @updatedAt
+}
+
+// ============================================================================
+// Independent Internal Staff Groupware Module (社内予定・掲示板 — Cybozu Office準拠)
+// Zero coupling to WeeklySchedule / ShiftAssignment / Employee / OvertimeEngine
+// ============================================================================
+
+model OfficeBulletin {
+  id              String               @id @default(cuid())
+  title           String
+  content         String
+  contentFormat   String               @default("PLAIN") // PLAIN | RICH (書式編集)
+  richContentJson String               @default("")      // Validated BulletinRichDoc JSON when contentFormat === "RICH"
+  category        String               @default("社内連絡") // 重要 | 社内連絡 | 総務・事務 | 現場共有 | その他
+  isPinned        Boolean              @default(false)
+  authorId        String?
+  author          User?                @relation("UserOfficeBulletins", fields: [authorId], references: [id], onDelete: SetNull)
+  authorName      String               @default("")
+  updatedByName   String               @default("")
+  reads           OfficeBulletinRead[]
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@index([isPinned, createdAt])
+}
+
+model OfficeBulletinRead {
+  id         String         @id @default(cuid())
+  bulletinId String
+  bulletin   OfficeBulletin @relation(fields: [bulletinId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User           @relation("UserOfficeBulletinReads", fields: [userId], references: [id], onDelete: Cascade)
+  readAt     DateTime       @default(now())
+
+  @@unique([bulletinId, userId])
+  @@index([userId])
+}
+
+model OfficeEventLabel {
+  id           String        @id @default(cuid())
+  name         String        @unique
+  colorKey     String        @default("sky") // sky | emerald | amber | violet | rose | teal | indigo | orange | cyan | pink | lime | slate
+  displayOrder Int           @default(0)
+  isActive     Boolean       @default(true)
+  events       OfficeEvent[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+}
+
+model OfficeFacility {
+  id           String                @id @default(cuid())
+  name         String                @unique
+  category     String                @default("会議室") // 会議室 | 車両 | 備品 | その他
+  description  String                @default("")
+  displayOrder Int                   @default(0)
+  isActive     Boolean               @default(true)
+  eventLinks   OfficeEventFacility[]
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+}
+
+model OfficeEvent {
+  id                 String                @id @default(cuid())
+  date               String                // YYYY-MM-DD (開始日)
+  endDate            String                // YYYY-MM-DD (終了日 — 単日予定は date と同値、期間予定は > date)
+  startTime          String?               // HH:mm or null (時刻指定なし・終日)
+  endTime            String?               // HH:mm or null
+  labelId            String?
+  label              OfficeEventLabel?     @relation(fields: [labelId], references: [id], onDelete: SetNull)
+  labelSnapshotName  String                @default("")
+  labelSnapshotColor String                @default("slate")
+  title              String
+  companyInfo        String                @default("") // 会社情報・訪問先
+  genbaRefId         String                @default("") // Soft reference ID to Genba (no FK relation)
+  memo               String                @default("")
+  isPublic           Boolean               @default(true) // true = 公開, false = 非公開
+  seriesGroupId      String?               // 複数日付一括登録時のグループID
+  createdById        String?
+  createdBy          User?                 @relation("UserCreatedOfficeEvents", fields: [createdById], references: [id], onDelete: SetNull)
+  createdByName      String                @default("")
+  updatedByName      String                @default("")
+  attendees          OfficeEventAttendee[]
+  facilities         OfficeEventFacility[]
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  @@index([date, endDate])
+  @@index([seriesGroupId])
+}
+
+model OfficeEventAttendee {
+  id           String      @id @default(cuid())
+  eventId      String
+  event        OfficeEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User        @relation("UserOfficeAttendances", fields: [userId], references: [id], onDelete: Cascade)
+  displayOrder Int         @default(0)
+
+  @@unique([eventId, userId])
+  @@index([userId])
+}
+
+model OfficeEventFacility {
+  id         String         @id @default(cuid())
+  eventId    String
+  event      OfficeEvent    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  facilityId String
+  facility   OfficeFacility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, facilityId])
+  @@index([facilityId])
+}
+
+model OfficeEventChangeLog {
+  id               String   @id @default(cuid())
+  eventId          String?
+  actionType       String   // CREATE | UPDATE | DELETE | LEAVE
+  eventDateSummary String   @default("")
+  eventTitle       String   @default("")
+  attendeeNames    String   @default("")
+  changedByUserId  String?
+  changedByName    String   @default("")
+  detailNote       String   @default("")
+  createdAt        DateTime @default(now())
+
+  @@index([createdAt])
 }

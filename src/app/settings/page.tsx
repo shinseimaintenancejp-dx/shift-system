@@ -5,7 +5,11 @@ import { SlidersHorizontal, Save, CheckCircle2, ShieldAlert } from 'lucide-react
 import { AppHeader } from '@/components/AppHeader';
 import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { ToastSnackbar } from '@/components/ToastSnackbar';
-import { SessionUser } from '@/lib/auth';
+import type { SessionUser } from '@/lib/jwt';
+import {
+  isSuperAdmin,
+  resolveDefaultLandingPath,
+} from '@/lib/permissions/engine';
 import { DEFAULT_OVERTIME_RULES, OvertimeConfig } from '@/lib/overtime-engine';
 
 export default function SettingsPage() {
@@ -22,6 +26,10 @@ export default function SettingsPage() {
         const meData = await meRes.json();
         if (!meRes.ok || !meData.user) {
           window.location.replace('/login');
+          return;
+        }
+        if (!isSuperAdmin(meData.user)) {
+          window.location.replace(resolveDefaultLandingPath(meData.user));
           return;
         }
         setCurrentUser(meData.user);

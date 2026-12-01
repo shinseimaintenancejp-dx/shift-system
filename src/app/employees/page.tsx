@@ -18,7 +18,11 @@ import {
 import { AppHeader } from '@/components/AppHeader';
 import { MobileAdminNotice } from '@/components/mobile/MobileAdminNotice';
 import { ToastSnackbar } from '@/components/ToastSnackbar';
-import { SessionUser } from '@/lib/auth';
+import type { SessionUser } from '@/lib/jwt';
+import {
+  canManageShift,
+  resolveDefaultLandingPath,
+} from '@/lib/permissions/engine';
 import {
   EMPLOYEE_CODE_LENGTH,
   normalizeEmployeeCode,
@@ -54,6 +58,8 @@ interface EmployeeRecord {
     id: string;
     loginId: string;
     role?: string;
+    isShiftManager?: boolean;
+    shiftLevel?: string;
     initialPassword: string | null;
     mustChangePassword: boolean;
     canEditSchedule: boolean;
@@ -142,6 +148,10 @@ export default function EmployeesPage() {
         window.location.replace('/login');
         return;
       }
+      if (!canManageShift(meData.user)) {
+        window.location.replace(resolveDefaultLandingPath(meData.user));
+        return;
+      }
       setCurrentUser(meData.user);
 
       if (empRes.ok) {
@@ -205,7 +215,9 @@ export default function EmployeesPage() {
     setHireDate(emp.hireDate || '');
     setNotes(emp.notes || '');
     const isLeader =
-      emp.user?.role === 'LEADER' || Boolean(emp.user?.canEditSchedule);
+      typeof emp.user?.isShiftManager === 'boolean'
+        ? emp.user.isShiftManager
+        : emp.user?.role === 'LEADER' || Boolean(emp.user?.canEditSchedule);
     setAccountRole(isLeader ? 'LEADER' : 'VIEWER');
     setLeaderCanEdit(Boolean(emp.user?.canEditSchedule));
     setFormError('');

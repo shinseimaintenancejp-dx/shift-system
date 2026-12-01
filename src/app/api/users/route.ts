@@ -7,41 +7,33 @@ import {
   parseSystemAccountSeq,
 } from '@/lib/employee-code';
 import {
-  canManageTargetRole,
-  computeEffectiveCanEditSchedule,
+  canActorManageTargetAccount,
+  canManageUsers,
   generateInitialPassword,
   getCurrentUser,
-  isManagementUser,
-  UserRole,
+  isSuperAdmin,
+  validatePermissionAssignment,
 } from '@/lib/auth';
+import {
+  deriveLegacyFieldsFromModular,
+  detectMatchingPresetKey,
+  normalizePortalLevel,
+  normalizeShiftLevel,
+  normalizeSystemRole,
+  PortalPermissionLevel,
+  resolveModularStateFromDbUser,
+  resolveUserSummaryBadge,
+  SHIFT_LEVEL_RANK,
+  ShiftPermissionLevel,
+  SYSTEM_ROLE_RANK,
+  SystemRole,
+  USER_PERMISSION_PRESETS,
+  VALID_PORTAL_LEVELS,
+  VALID_SHIFT_LEVELS,
+  VALID_SYSTEM_ROLES,
+} from '@/lib/permissions/registry';
 
 const SYSTEM_ACCOUNT_SEQ_KEY = 'system_account_s_seq';
-
-const ROLE_ORDER: Record<string, number> = {
-  SUPER_ADMIN: 1,
-  SCHEDULER: 2,
-  TANTOU: 3,
-  LEADER: 4,
-  VIEWER: 5,
-};
-
-const VALID_ROLES = new Set<string>([
-  'SUPER_ADMIN',
-  'SCHEDULER',
-  'TANTOU',
-  'LEADER',
-  'VIEWER',
-]);
-
-function normalizeUserRole(role: string, canEditSchedule: boolean): UserRole {
-  if (role === 'VIEWER' && canEditSchedule) {
-    return 'LEADER';
-  }
-  if (VALID_ROLES.has(role)) {
-    return role as UserRole;
-  }
-  return 'VIEWER';
-}
 
 async function computeNextSystemAccountSeq(
   db: Prisma.TransactionClient | typeof prisma
@@ -80,9 +72,91 @@ async function computeNextSystemAccountSeq(
   };
 }
 
+function formatUserResponseRow(
+  u: {
+    id: string;
+    loginId: string;
+    name: string;
+    role: string;
+    systemRole: string;
+    isShiftManager: boolean;
+    canEditSchedule: boolean;
+    officeScheduleLevel: string;
+    showInOfficeSchedule: boolean;
+    mustChangePassword: boolean;
+    initialPassword: string | null;
+    isActive: boolean;
+    employeeId: string | null;
+    createdAt: Date;
+    employee?: {
+      id: string;
+      employeeCode: string;
+      fullName: string;
+      category: string;
+      managerName: string;
+      status: string;
+    } | null;
+    modulePermissions?: Array<{
+      moduleKey: string;
+      level: string;
+      metaJson: string;
+    }>;
+  },
+  actor: Awaited<ReturnType<typeof getCurrentUser>>
+) {
+  const modular = resolveModularStateFromDbUser(u);
+  const syncedLegacy = deriveLegacyFieldsFromModular({
+    systemRole: modular.systemRole,
+    shift: modular.permissions.shift,
+    portal: modular.permissions.portal,
+    isShiftManager: modular.isShiftManager,
+  });
+  const presetKey = detectMatchingPresetKey({
+    systemRole: modular.systemRole,
+    shift: modular.permissions.shift,
+    portal: modular.permissions.portal,
+    isShiftManager: modular.isShiftManager,
+  });
+  const summaryBadge = resolveUserSummaryBadge({
+    systemRole: modular.systemRole,
+    shift: modular.permissions.shift,
+    portal: modular.permissions.portal,
+    isShiftManager: modular.isShiftManager,
+  });
+  const canManage = canActorManageTargetAccount(actor, {
+    id: u.id,
+    systemRole: modular.systemRole,
+    shift: modular.permissions.shift,
+    portal: modular.permissions.portal,
+    isShiftManager: modular.isShiftManager,
+  });
+
+  return {
+    id: u.id,
+    loginId: u.loginId,
+    name: u.name,
+    systemRole: modular.systemRole,
+    isShiftManager: modular.isShiftManager,
+    permissions: modular.permissions,
+    presetKey,
+    summaryBadge,
+    canManage,
+    role: syncedLegacy.role,
+    canEditSchedule: syncedLegacy.canEditSchedule,
+    officeScheduleLevel: modular.permissions.portal,
+    showInOfficeSchedule: modular.showInOfficeSchedule,
+    mustChangePassword: u.mustChangePassword,
+    initialPassword: canManage ? u.initialPassword : null,
+    isActive: u.isActive,
+    employeeId: u.employeeId,
+    employee: u.employee ?? null,
+    createdAt: u.createdAt,
+  };
+}
+
 export async function GET() {
   const user = await getCurrentUser();
-  if (!isManagementUser(user)) {
+  if (!canManageUsers(user)) {
     return NextResponse.json(
       { error: 'この操作を行う権限がありません。' },
       { status: 403 }
@@ -91,6 +165,7 @@ export async function GET() {
 
   const users = await prisma.user.findMany({
     include: {
+      modulePermissions: true,
       employee: {
         select: {
           id: true,
@@ -106,30 +181,18 @@ export async function GET() {
   });
 
   const formatted = users
-    .map((u) => {
-      const normalizedRole = normalizeUserRole(u.role, u.canEditSchedule);
-      const effectiveCanEdit = computeEffectiveCanEditSchedule(
-        normalizedRole,
-        u.canEditSchedule
-      );
-      return {
-        id: u.id,
-        loginId: u.loginId,
-        name: u.name,
-        role: normalizedRole,
-        canEditSchedule: effectiveCanEdit,
-        mustChangePassword: u.mustChangePassword,
-        initialPassword: u.initialPassword,
-        isActive: u.isActive,
-        employeeId: u.employeeId,
-        employee: u.employee,
-        createdAt: u.createdAt,
-      };
-    })
+    .map((u) => formatUserResponseRow(u, user))
     .sort((a, b) => {
-      const ra = ROLE_ORDER[a.role] ?? 99;
-      const rb = ROLE_ORDER[b.role] ?? 99;
-      if (ra !== rb) return ra - rb;
+      const sysDiff =
+        SYSTEM_ROLE_RANK[b.systemRole] - SYSTEM_ROLE_RANK[a.systemRole];
+      if (sysDiff !== 0) return sysDiff;
+      const officeFirstA = a.employeeId ? 1 : 0;
+      const officeFirstB = b.employeeId ? 1 : 0;
+      if (officeFirstA !== officeFirstB) return officeFirstA - officeFirstB;
+      const shiftDiff =
+        SHIFT_LEVEL_RANK[b.permissions.shift] -
+        SHIFT_LEVEL_RANK[a.permissions.shift];
+      if (shiftDiff !== 0) return shiftDiff;
       return a.loginId.localeCompare(b.loginId, 'ja');
     });
 
@@ -141,7 +204,7 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageUsers(currentUser)) {
       return NextResponse.json(
         { error: 'アカウント作成は管理者のみ実行可能です。' },
         { status: 403 }
@@ -150,14 +213,20 @@ export async function POST(req: Request) {
 
     const body = (await req.json()) as {
       name?: string;
+      presetKey?: string;
+      systemRole?: string;
+      shiftLevel?: string;
+      portalLevel?: string;
+      isShiftManager?: boolean;
+      // Legacy fallback fields
       role?: string;
       canEditSchedule?: boolean;
+      officeScheduleLevel?: string;
+      showInOfficeSchedule?: boolean;
       customPassword?: string;
     };
 
     const name = (body.name || '').trim();
-    const role = (body.role || 'TANTOU').trim();
-
     if (!name) {
       return NextResponse.json(
         { error: '氏名・表示名を入力してください。' },
@@ -165,42 +234,99 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!VALID_ROLES.has(role)) {
-      return NextResponse.json(
-        { error: '指定された権限ロールが不正です。' },
-        { status: 400 }
-      );
+    const matchedPreset = body.presetKey
+      ? USER_PERMISSION_PRESETS.find((p) => p.key === body.presetKey)
+      : undefined;
+
+    let systemRole: SystemRole = matchedPreset?.systemRole ?? 'USER';
+    let shiftLevel: ShiftPermissionLevel = matchedPreset?.shift ?? 'NONE';
+    let portalLevel: PortalPermissionLevel = matchedPreset?.portal ?? 'ALL';
+    let isShiftManager: boolean = matchedPreset?.isShiftManager ?? false;
+
+    if (!matchedPreset && body.role && !body.shiftLevel && !body.portalLevel) {
+      // Legacy API payload compatibility
+      const mapped = resolveModularStateFromDbUser({
+        role: body.role,
+        canEditSchedule: Boolean(body.canEditSchedule),
+        officeScheduleLevel: body.officeScheduleLevel || 'ALL',
+        showInOfficeSchedule:
+          typeof body.showInOfficeSchedule === 'boolean'
+            ? body.showInOfficeSchedule
+            : true,
+      });
+      systemRole = mapped.systemRole;
+      shiftLevel = mapped.permissions.shift;
+      portalLevel = mapped.permissions.portal;
+      isShiftManager = mapped.isShiftManager;
     }
 
-    if (!canManageTargetRole(currentUser, role)) {
-      return NextResponse.json(
-        {
-          error:
-            'シフト管理者は「現場担当・事務」「マネージャー」「スタッフ（一般）」のアカウントのみ作成可能です。',
-        },
-        { status: 403 }
-      );
+    if (typeof body.systemRole === 'string') {
+      if (!VALID_SYSTEM_ROLES.has(body.systemRole)) {
+        return NextResponse.json(
+          { error: '指定されたアカウント管理権限が不正です。' },
+          { status: 400 }
+        );
+      }
+      systemRole = normalizeSystemRole(body.systemRole);
     }
 
-    // Compute schedule edit flag according to 5-Actor rules:
-    // - SUPER_ADMIN / SCHEDULER / TANTOU: always true
-    // - LEADER: default false (view by default), true if explicitly enabled
-    // - VIEWER: always false (strictly view-only)
-    const canEditSchedule = computeEffectiveCanEditSchedule(
-      role,
-      role === 'LEADER' ? Boolean(body.canEditSchedule) : false
-    );
+    if (typeof body.shiftLevel === 'string') {
+      if (!VALID_SHIFT_LEVELS.has(body.shiftLevel)) {
+        return NextResponse.json(
+          { error: '指定されたシフト管理権限が不正です。' },
+          { status: 400 }
+        );
+      }
+      shiftLevel = normalizeShiftLevel(body.shiftLevel);
+    }
 
-    let createdUser: {
-      id: string;
-      loginId: string;
-      name: string;
-      role: string;
-      canEditSchedule: boolean;
-      mustChangePassword: boolean;
-      initialPassword: string | null;
-      isActive: boolean;
-    } | null = null;
+    if (typeof body.portalLevel === 'string') {
+      if (!VALID_PORTAL_LEVELS.has(body.portalLevel)) {
+        return NextResponse.json(
+          { error: '指定された社内ポータル権限が不正です。' },
+          { status: 400 }
+        );
+      }
+      portalLevel = normalizePortalLevel(body.portalLevel);
+    } else if (typeof body.officeScheduleLevel === 'string') {
+      if (VALID_PORTAL_LEVELS.has(body.officeScheduleLevel)) {
+        portalLevel = normalizePortalLevel(body.officeScheduleLevel);
+      }
+    }
+
+    if (typeof body.isShiftManager === 'boolean') {
+      isShiftManager = body.isShiftManager;
+    }
+
+    if (systemRole === 'SUPER_ADMIN') {
+      shiftLevel = 'MANAGE';
+      portalLevel = 'MANAGE';
+    }
+
+    const validationError = validatePermissionAssignment(currentUser, {
+      systemRole,
+      shift: shiftLevel,
+      portal: portalLevel,
+      isShiftManager,
+    });
+    if (validationError) {
+      return NextResponse.json({ error: validationError }, { status: 403 });
+    }
+
+    const showInOfficeSchedule =
+      typeof body.showInOfficeSchedule === 'boolean'
+        ? body.showInOfficeSchedule
+        : matchedPreset?.showInOfficeSchedule ?? true;
+
+    const syncedLegacy = deriveLegacyFieldsFromModular({
+      systemRole,
+      shift: shiftLevel,
+      portal: portalLevel,
+      isShiftManager,
+    });
+
+    let createdFullUser: Parameters<typeof formatUserResponseRow>[0] | null =
+      null;
     let nextAvailableLoginId = 'S00001';
 
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -228,12 +354,33 @@ export async function POST(req: Request) {
             data: {
               loginId: nextLoginId,
               name,
-              role,
-              canEditSchedule,
+              systemRole,
+              isShiftManager,
+              role: syncedLegacy.role,
+              canEditSchedule: syncedLegacy.canEditSchedule,
+              officeScheduleLevel: syncedLegacy.officeScheduleLevel,
+              showInOfficeSchedule,
               passwordHash,
               initialPassword: initPass,
               mustChangePassword: true,
               isActive: true,
+              modulePermissions: {
+                create: [
+                  {
+                    moduleKey: 'shift',
+                    level: shiftLevel,
+                    metaJson: '{}',
+                  },
+                  {
+                    moduleKey: 'portal',
+                    level: portalLevel,
+                    metaJson: JSON.stringify({ showRow: showInOfficeSchedule }),
+                  },
+                ],
+              },
+            },
+            include: {
+              modulePermissions: true,
             },
           });
 
@@ -243,7 +390,7 @@ export async function POST(req: Request) {
           };
         });
 
-        createdUser = result.created;
+        createdFullUser = result.created;
         nextAvailableLoginId = result.followingLoginId;
         break;
       } catch (txErr) {
@@ -258,7 +405,7 @@ export async function POST(req: Request) {
       }
     }
 
-    if (!createdUser) {
+    if (!createdFullUser) {
       return NextResponse.json(
         { error: 'ログインIDの自動採番に失敗しました。再度お試しください。' },
         { status: 500 }
@@ -266,16 +413,7 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({
-      user: {
-        id: createdUser.id,
-        loginId: createdUser.loginId,
-        name: createdUser.name,
-        role: createdUser.role,
-        canEditSchedule: createdUser.canEditSchedule,
-        mustChangePassword: createdUser.mustChangePassword,
-        initialPassword: createdUser.initialPassword,
-        isActive: createdUser.isActive,
-      },
+      user: formatUserResponseRow(createdFullUser, currentUser),
       nextLoginId: nextAvailableLoginId,
     });
   } catch (err) {
@@ -290,7 +428,7 @@ export async function POST(req: Request) {
 export async function PATCH(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageUsers(currentUser)) {
       return NextResponse.json(
         { error: 'アカウント情報の更新は管理者のみ実行可能です。' },
         { status: 403 }
@@ -300,8 +438,16 @@ export async function PATCH(req: Request) {
     const body = (await req.json()) as {
       id?: string;
       name?: string;
+      presetKey?: string;
+      systemRole?: string;
+      shiftLevel?: string;
+      portalLevel?: string;
+      isShiftManager?: boolean;
+      // Legacy fallback fields
       role?: string;
       canEditSchedule?: boolean;
+      officeScheduleLevel?: string;
+      showInOfficeSchedule?: boolean;
       isActive?: boolean;
       resetPassword?: boolean;
     };
@@ -313,7 +459,10 @@ export async function PATCH(req: Request) {
       );
     }
 
-    const target = await prisma.user.findUnique({ where: { id: body.id } });
+    const target = await prisma.user.findUnique({
+      where: { id: body.id },
+      include: { modulePermissions: true },
+    });
     if (!target) {
       return NextResponse.json(
         { error: '対象ユーザーが見つかりません。' },
@@ -321,61 +470,138 @@ export async function PATCH(req: Request) {
       );
     }
 
-    const currentTargetRole = normalizeUserRole(
-      target.role,
-      target.canEditSchedule
-    );
+    const existingModular = resolveModularStateFromDbUser(target);
 
-    // Prevent Actor 4 (SCHEDULER) from modifying Actor 4 (SCHEDULER) or Actor 5 (SUPER_ADMIN)
-    if (!canManageTargetRole(currentUser, currentTargetRole)) {
+    if (
+      !canActorManageTargetAccount(currentUser, {
+        id: target.id,
+        systemRole: existingModular.systemRole,
+        shift: existingModular.permissions.shift,
+        portal: existingModular.permissions.portal,
+        isShiftManager: existingModular.isShiftManager,
+      })
+    ) {
       return NextResponse.json(
         {
           error:
-            '上位または同位権限（最高管理者・シフト管理者）のアカウントは変更できません。',
+            '上位または他部門の権限を保有するアカウントは変更できません。',
         },
         { status: 403 }
       );
     }
 
-    const updateData: Record<string, unknown> = {};
-    if (typeof body.name === 'string' && body.name.trim()) {
-      updateData.name = body.name.trim();
+    const matchedPreset = body.presetKey
+      ? USER_PERMISSION_PRESETS.find((p) => p.key === body.presetKey)
+      : undefined;
+
+    let nextSystemRole: SystemRole =
+      matchedPreset?.systemRole ?? existingModular.systemRole;
+    let nextShift: ShiftPermissionLevel =
+      matchedPreset?.shift ?? existingModular.permissions.shift;
+    let nextPortal: PortalPermissionLevel =
+      matchedPreset?.portal ?? existingModular.permissions.portal;
+    let nextIsShiftManager: boolean =
+      matchedPreset?.isShiftManager ?? existingModular.isShiftManager;
+    let nextShowRow: boolean = existingModular.showInOfficeSchedule;
+
+    // Support legacy `role` payload if passed without modular fields
+    if (
+      !matchedPreset &&
+      body.role &&
+      body.shiftLevel === undefined &&
+      body.systemRole === undefined
+    ) {
+      const legacyMapped = resolveModularStateFromDbUser({
+        role: body.role,
+        canEditSchedule:
+          typeof body.canEditSchedule === 'boolean'
+            ? body.canEditSchedule
+            : target.canEditSchedule,
+        officeScheduleLevel:
+          body.officeScheduleLevel || existingModular.permissions.portal,
+        showInOfficeSchedule: existingModular.showInOfficeSchedule,
+      });
+      nextSystemRole = legacyMapped.systemRole;
+      nextShift = legacyMapped.permissions.shift;
+      nextIsShiftManager = legacyMapped.isShiftManager;
+      if (body.role === 'SUPER_ADMIN') {
+        nextPortal = 'MANAGE';
+      }
     }
 
-    let nextRole: UserRole = currentTargetRole;
-    if (typeof body.role === 'string' && VALID_ROLES.has(body.role)) {
-      if (!canManageTargetRole(currentUser, body.role)) {
+    if (typeof body.systemRole === 'string') {
+      if (!VALID_SYSTEM_ROLES.has(body.systemRole)) {
         return NextResponse.json(
-          {
-            error:
-              'シフト管理者は「現場担当・事務」「マネージャー」「スタッフ（一般）」へのみロール変更が可能です。',
-          },
-          { status: 403 }
+          { error: '指定されたアカウント管理権限が不正です。' },
+          { status: 400 }
         );
       }
-      nextRole = body.role as UserRole;
-      updateData.role = nextRole;
+      nextSystemRole = normalizeSystemRole(body.systemRole);
     }
 
-    // Determine canEditSchedule based on nextRole and body.canEditSchedule
-    if (
-      nextRole === 'SUPER_ADMIN' ||
-      nextRole === 'SCHEDULER' ||
-      nextRole === 'TANTOU'
-    ) {
-      updateData.canEditSchedule = true;
-    } else if (nextRole === 'VIEWER') {
-      // Actor 1 is strictly view-only
-      updateData.canEditSchedule = false;
-    } else if (nextRole === 'LEADER') {
-      // Actor 2: default is false (view-only) when newly changed to LEADER unless explicitly passed
-      if (typeof body.canEditSchedule === 'boolean') {
-        updateData.canEditSchedule = body.canEditSchedule;
-      } else if (currentTargetRole !== 'LEADER') {
-        updateData.canEditSchedule = false;
-      } else {
-        updateData.role = 'LEADER';
+    if (typeof body.shiftLevel === 'string') {
+      if (!VALID_SHIFT_LEVELS.has(body.shiftLevel)) {
+        return NextResponse.json(
+          { error: '指定されたシフト管理権限が不正です。' },
+          { status: 400 }
+        );
       }
+      nextShift = normalizeShiftLevel(body.shiftLevel);
+    }
+
+    if (typeof body.portalLevel === 'string') {
+      if (!VALID_PORTAL_LEVELS.has(body.portalLevel)) {
+        return NextResponse.json(
+          { error: '指定された社内ポータル権限が不正です。' },
+          { status: 400 }
+        );
+      }
+      nextPortal = normalizePortalLevel(body.portalLevel);
+    } else if (
+      typeof body.officeScheduleLevel === 'string' &&
+      VALID_PORTAL_LEVELS.has(body.officeScheduleLevel)
+    ) {
+      nextPortal = normalizePortalLevel(body.officeScheduleLevel);
+    }
+
+    if (typeof body.isShiftManager === 'boolean') {
+      nextIsShiftManager = body.isShiftManager;
+    }
+
+    // Prevent self-demotion from SUPER_ADMIN so system never loses its super admin
+    if (
+      target.id === currentUser?.id &&
+      isSuperAdmin(currentUser) &&
+      nextSystemRole !== 'SUPER_ADMIN'
+    ) {
+      return NextResponse.json(
+        { error: '自分自身の「最高管理者」権限を解除することはできません。' },
+        { status: 400 }
+      );
+    }
+
+    if (nextSystemRole === 'SUPER_ADMIN') {
+      nextShift = 'MANAGE';
+      nextPortal = 'MANAGE';
+    }
+
+    const validationError = validatePermissionAssignment(currentUser, {
+      systemRole: nextSystemRole,
+      shift: nextShift,
+      portal: nextPortal,
+      isShiftManager: nextIsShiftManager,
+    });
+    if (validationError) {
+      return NextResponse.json({ error: validationError }, { status: 403 });
+    }
+
+    if (typeof body.showInOfficeSchedule === 'boolean') {
+      nextShowRow = body.showInOfficeSchedule;
+    } else if (
+      existingModular.permissions.portal === 'NONE' &&
+      nextPortal !== 'NONE'
+    ) {
+      nextShowRow = true;
     }
 
     if (typeof body.isActive === 'boolean') {
@@ -385,51 +611,106 @@ export async function PATCH(req: Request) {
           { status: 400 }
         );
       }
-      updateData.isActive = body.isActive;
     }
 
-    if (body.resetPassword) {
-      const newInitPass = generateInitialPassword(target.loginId);
-      updateData.passwordHash = await bcrypt.hash(newInitPass, 10);
-      updateData.initialPassword = newInitPass;
-      updateData.mustChangePassword = true;
-    }
-
-    const updated = await prisma.user.update({
-      where: { id: body.id },
-      data: updateData,
+    const syncedLegacy = deriveLegacyFieldsFromModular({
+      systemRole: nextSystemRole,
+      shift: nextShift,
+      portal: nextPortal,
+      isShiftManager: nextIsShiftManager,
     });
 
-    const updatedNormalizedRole = normalizeUserRole(
-      updated.role,
-      updated.canEditSchedule
-    );
-    if (updatedNormalizedRole !== 'LEADER') {
-      await prisma.employee.updateMany({
-        where: { managerUserId: updated.id },
-        data: { managerUserId: null, managerName: '' },
-      });
-    } else if (updated.name !== target.name) {
-      await prisma.employee.updateMany({
-        where: { managerUserId: updated.id },
-        data: { managerName: updated.name },
-      });
+    const passwordPatch: {
+      passwordHash?: string;
+      initialPassword?: string;
+      mustChangePassword?: boolean;
+    } = {};
+    if (body.resetPassword) {
+      const newInitPass = generateInitialPassword(target.loginId);
+      passwordPatch.passwordHash = await bcrypt.hash(newInitPass, 10);
+      passwordPatch.initialPassword = newInitPass;
+      passwordPatch.mustChangePassword = true;
     }
 
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.userModulePermission.upsert({
+        where: {
+          userId_moduleKey: { userId: target.id, moduleKey: 'shift' },
+        },
+        update: { level: nextShift },
+        create: {
+          userId: target.id,
+          moduleKey: 'shift',
+          level: nextShift,
+          metaJson: '{}',
+        },
+      });
+
+      await tx.userModulePermission.upsert({
+        where: {
+          userId_moduleKey: { userId: target.id, moduleKey: 'portal' },
+        },
+        update: {
+          level: nextPortal,
+          metaJson: JSON.stringify({ showRow: nextShowRow }),
+        },
+        create: {
+          userId: target.id,
+          moduleKey: 'portal',
+          level: nextPortal,
+          metaJson: JSON.stringify({ showRow: nextShowRow }),
+        },
+      });
+
+      const usr = await tx.user.update({
+        where: { id: target.id },
+        data: {
+          ...(typeof body.name === 'string' && body.name.trim()
+            ? { name: body.name.trim() }
+            : {}),
+          systemRole: nextSystemRole,
+          isShiftManager: nextIsShiftManager,
+          role: syncedLegacy.role,
+          canEditSchedule: syncedLegacy.canEditSchedule,
+          officeScheduleLevel: syncedLegacy.officeScheduleLevel,
+          showInOfficeSchedule: nextShowRow,
+          ...(typeof body.isActive === 'boolean'
+            ? { isActive: body.isActive }
+            : {}),
+          ...passwordPatch,
+        },
+        include: {
+          modulePermissions: true,
+          employee: {
+            select: {
+              id: true,
+              employeeCode: true,
+              fullName: true,
+              category: true,
+              managerName: true,
+              status: true,
+            },
+          },
+        },
+      });
+
+      if (!nextIsShiftManager) {
+        await tx.employee.updateMany({
+          where: { managerUserId: usr.id },
+          data: { managerUserId: null, managerName: '' },
+        });
+      } else if (usr.name !== target.name) {
+        await tx.employee.updateMany({
+          where: { managerUserId: usr.id },
+          data: { managerName: usr.name },
+        });
+      }
+
+      return usr;
+    });
+
     return NextResponse.json({
-      user: {
-        id: updated.id,
-        loginId: updated.loginId,
-        name: updated.name,
-        role: updated.role,
-        canEditSchedule: computeEffectiveCanEditSchedule(
-          updated.role,
-          updated.canEditSchedule
-        ),
-        mustChangePassword: updated.mustChangePassword,
-        initialPassword: updated.initialPassword,
-        isActive: updated.isActive,
-      },
+      user: formatUserResponseRow(updated, currentUser),
     });
   } catch (err) {
     console.error('Update user error:', err);
@@ -443,7 +724,7 @@ export async function PATCH(req: Request) {
 export async function DELETE(req: Request) {
   try {
     const currentUser = await getCurrentUser();
-    if (!isManagementUser(currentUser)) {
+    if (!canManageUsers(currentUser)) {
       return NextResponse.json(
         { error: 'アカウント削除の権限がありません。' },
         { status: 403 }
@@ -466,7 +747,10 @@ export async function DELETE(req: Request) {
       );
     }
 
-    const target = await prisma.user.findUnique({ where: { id } });
+    const target = await prisma.user.findUnique({
+      where: { id },
+      include: { modulePermissions: true },
+    });
     if (!target) {
       return NextResponse.json(
         { error: '対象アカウントが見つかりません。' },
@@ -474,15 +758,65 @@ export async function DELETE(req: Request) {
       );
     }
 
-    const targetRole = normalizeUserRole(target.role, target.canEditSchedule);
-    if (!canManageTargetRole(currentUser, targetRole)) {
+    const existingModular = resolveModularStateFromDbUser(target);
+    if (
+      !canActorManageTargetAccount(currentUser, {
+        id: target.id,
+        systemRole: existingModular.systemRole,
+        shift: existingModular.permissions.shift,
+        portal: existingModular.permissions.portal,
+        isShiftManager: existingModular.isShiftManager,
+      })
+    ) {
       return NextResponse.json(
-        { error: '上位権限のアカウントは削除できません。' },
+        { error: '上位または他部門の権限を保有するアカウントは削除できません。' },
         { status: 403 }
       );
     }
 
-    await prisma.user.delete({ where: { id } });
+    await prisma.$transaction(async (tx) => {
+      // Clean up orphan OfficeEvents where the deleted user was the sole attendee
+      const userAttendances = await tx.officeEventAttendee.findMany({
+        where: { userId: id },
+        select: {
+          eventId: true,
+          event: {
+            select: {
+              id: true,
+              date: true,
+              endDate: true,
+              title: true,
+              isPublic: true,
+              _count: { select: { attendees: true } },
+            },
+          },
+        },
+      });
+
+      const orphanEvents = userAttendances
+        .map((a) => a.event)
+        .filter((ev) => ev._count.attendees <= 1);
+
+      if (orphanEvents.length > 0) {
+        await tx.officeEvent.deleteMany({
+          where: { id: { in: orphanEvents.map((e) => e.id) } },
+        });
+        await tx.officeEventChangeLog.create({
+          data: {
+            eventId: null,
+            actionType: 'DELETE',
+            eventDateSummary: `${orphanEvents.length}件`,
+            eventTitle: 'アカウント削除に伴う単独予定の自動整理',
+            attendeeNames: target.name,
+            changedByUserId: currentUser?.id || null,
+            changedByName: currentUser?.name || '',
+            detailNote: `アカウント「${target.name}（${target.loginId}）」削除により単独予定を自動削除`,
+          },
+        });
+      }
+
+      await tx.user.delete({ where: { id } });
+    });
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error('Delete user error:', err);
